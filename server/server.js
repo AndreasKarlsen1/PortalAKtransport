@@ -61,6 +61,7 @@ h1{font-size:24px;margin:0}h2{font-size:18px;margin:0 0 4px}p{margin:0}a{color:#
 .muted{color:#5a6470}label{display:block;font-size:14px;margin:14px 0 4px}
 input,select{font:inherit;width:100%;height:44px;padding:0 12px;border:1px solid #8a939e;border-radius:6px;background:#fff;color:#191919}
 button{font:inherit;cursor:pointer;border:1px solid #8a939e;background:#fff;color:#191919;border-radius:6px;padding:5px 12px;font-size:14px}
+a.go{display:block;margin-top:14px;padding:11px 16px;border-radius:6px;background:#2370cd;color:#fff;font-weight:600;text-align:center;text-decoration:none}a.go:hover{background:#1c5fb0}
 button.go{width:100%;height:46px;margin-top:20px;border:0;background:#2370cd;color:#fff;font-weight:600;font-size:16px}
 .hint{font-size:14px;margin-top:18px}.err,.ok{font-size:14px;margin-top:14px;padding:10px 12px;border-radius:6px}
 .err{background:#fdecea;color:#8c1d18}.ok{background:#e6f4ea;color:#17512b}
@@ -125,6 +126,11 @@ const TOLL_FIELDS = `<fieldset id="bommer"><legend>Bommer på turen</legend>
 <label class="check"><input id="autopass" type="checkbox" checked> AutoPASS-avtale (20 % rabatt)</label>
 <p class="hint" id="bomstatus" role="status"></p>
 <p class="hint muted">Legg til bommene i den rekkefølgen du kjører. Prisene gjelder bil under 3,5 tonn, ikke elbil. Timesregelen regnes som om du passerer bommene i samme område innen en time. Kilde: Statens vegvesen (NVDB). Kontroller summen på store oppdrag.</p></fieldset>`;
+const routeLink = type => `<section class="card"><h2>Finn ruten først</h2><p class="muted">Skriv inn fra og til, og se alle bommer, ferger og antatt kjøretid.</p>
+<a class="go" href="https://bompengekalkulator.no/" target="_blank" rel="noopener noreferrer">Se bommer, ferger og kjøretid</a>
+<p class="hint muted">Åpner bompengekalkulator.no i ny fane. ${type === 'varebil'
+    ? 'Velg Bil, drivstoff og Retur. Skriv kjøretid, kilometer, bom og ferje inn i feltene under. Da trenger du ikke velge bommer fra listen.'
+    : 'Velg Lastebil og Retur. Skriv kilometer og summen av bom og ferje inn i feltene under.'}</p></section>`;
 const PRICE_VIEW = {
   lastebil: r => ({
     fields: field('dogn', 'Antall døgn', 1, 0.5) + field('km', 'Kilometer', 0) + field('bom', 'Bom og ferge, kr', 0) + field('avsendere', 'Farlig gods, antall avsendere', 0, 1),
@@ -135,7 +141,6 @@ const PRICE_VIEW = {
     fields: '<p class="muted">Utfylt med Sandnes–Mongstad tur/retur som eksempel. Skriv inn din egen tur.</p>' + (auto ? ROUTE_FIELDS : '')
       + field('timer', 'Kjøretid totalt, timer', 11.5, 0.5) + field('venting', 'Lasting, lossing og venting, timer', 0.5, 0.5) + field('km', 'Kilometer totalt', 572) + TOLL_FIELDS + field('bom', 'Bom, kr (fylles ut når du velger bommer)', 251)
       + field('ferge', 'Ferge, kr (med bompenger som betales på fergen)', 652)
-      + '<p class="hint"><a href="https://bompengekalkulator.no" target="_blank" rel="noopener noreferrer">Finn km, tid og fergepris</a> (åpnes i ny fane)</p>'
       + field('tillegg', 'Andre tillegg, kr (overtid, overnatting)', 0),
     lines: line(`Minstepris (${nok(r.vtimer)} timer)`, 'minste') + line(`Timer utover ${nok(r.vtimer)} (${nok(r.vtime)} kr per time)`, 'ekstra') + line(`Bil (${nok(r.vkm)} kr per km)`, 'bil')
       + line('Bom', 'bom') + line('Ferge', 'ferge') + line('Andre tillegg', 'tillegg') + totals + line('Eks. mva. per km', 'perKm')
@@ -146,7 +151,7 @@ const pricePage = (u, r, type, auto, error = '', ok = '') => {
   const tab = (t, label) => `<a href="${priceUrl(t)}"${t === type ? ' aria-current="page"' : ''}>${label}</a>`;
   return html(type === 'varebil' ? 'Prising varebil' : 'Prising lastebil', `${topBar(u)}<main class="page"><h1>Prising</h1>
 <nav class="tabs" aria-label="Velg bil">${tab('lastebil', 'Lastebil')}${tab('varebil', 'Varebil')}</nav>${note('err', error)}${note('ok', ok)}
-<div class="cols"><form class="card" id="tur" data-type="${type}" ${PRICING[type].map(k => `data-${k}="${r[k]}"`).join(' ')} autocomplete="off"><h2>Oppdraget</h2>${v.fields}</form>
+${routeLink(type)}<div class="cols"><form class="card" id="tur" data-type="${type}" ${PRICING[type].map(k => `data-${k}="${r[k]}"`).join(' ')} autocomplete="off"><h2>Oppdraget</h2>${v.fields}</form>
 <section class="card" aria-live="polite" aria-atomic="true"><h2>Pris</h2><dl>${v.lines}</dl></section></div>
 ${u.role === 'admin' ? `<form class="card" method="post" action="${priceUrl(type)}" autocomplete="off"><h2>Satser for ${type}</h2><p class="muted">Gjelder for alle som bruker prisingen. Bare administrator kan endre dem.</p><div class="row">${
   PRICING[type].map(k => `<div><label for="s-${k}">${RATES[k][0]}</label><input id="s-${k}" name="${k}" type="number" min="0" max="${RATES[k][1]}" step="0.01" required value="${r[k]}"></div>`).join('')

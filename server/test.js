@@ -243,6 +243,14 @@ test('bomlisten hentes fra vegdatabanken én gang i døgnet', async () => {
   assert.doesNotMatch((await call('GET', '/prising', { cookie: await cookie() })).text, /id="bomsok"/);
 });
 
+test('begge prissidene har lenke til bommer, ferger og kjøretid', async () => {
+  const cookie = (await login(ADMIN, PW)).cookie;
+  for (const url of ['/prising', '/prising/varebil']) {
+    const lenker = (await call('GET', url, { cookie })).text.match(/<a class="go"[^>]*>[^<]*/g);
+    assert.equal(lenker.length, 1, url); assert.match(lenker[0], /href="https:\/\/bompengekalkulator\.no\/" target="_blank" rel="noopener noreferrer">Se bommer, ferger og kjøretid/);
+  }
+});
+
 test('bestemmelsessted gir km, tid, bom og ferge', async () => {
   const { parseKm, parseMinutes } = require('./rute.js');
   assert.deepEqual(['83 km', '1 083 km', '83,4 km', '', undefined].map(parseKm), [83, 1083, 83.4, null, null]);
