@@ -41,7 +41,15 @@
     }
     return { linjer, sum: Math.round(linjer.reduce((n, l) => n + l.tur + l.retur, 0) * 100) / 100 };
   }
-  if (typeof module !== 'undefined') { module.exports = { regnPris, regnVarebil, regnBom }; return; }
+  // «E39», «E 39» og «e39» er samme vei. Treff i navnet på bommen kommer først.
+  const forenkle = s => s.toLowerCase().replace(/(^|[^a-zæøå])(e|rv|fv|kv)\.?\s*(?=\d)/g, '$1$2');
+  function sokBom(bommer, tekst) {
+    const ord = forenkle(tekst).split(/\s+/).filter(Boolean), har = s => { const x = forenkle(s); return ord.every(o => x.includes(o)); };
+    if (!ord.length) return [];
+    const funn = bommer.filter(b => har(b.navn + ' ' + b.anlegg));
+    return [...funn.filter(b => har(b.navn)), ...funn.filter(b => !har(b.navn))];
+  }
+  if (typeof module !== 'undefined') { module.exports = { regnPris, regnVarebil, regnBom, sokBom }; return; }
 
   const skjema = document.getElementById('tur');
   const regn = skjema.dataset.type === 'varebil' ? regnVarebil : regnPris;
@@ -103,9 +111,8 @@
     }
     function let_() {
       treff.textContent = '';
-      const ord = sok.value.toLowerCase().split(/\s+/).filter(Boolean);
-      if (!ord.length) return;
-      const funn = bommer.filter(b => !valgte.some(v => v.bom === b) && ord.every(o => (b.navn + ' ' + b.anlegg).toLowerCase().includes(o)));
+      if (!sok.value.trim()) return;
+      const funn = sokBom(bommer, sok.value).filter(b => !valgte.some(v => v.bom === b));
       for (const b of funn.slice(0, 8)) {
         const knapp = lag('button', { type: 'button' }, lag('span', {}, b.navn, lag('small', { className: 'muted', textContent: b.anlegg })), lag('span', { textContent: kr(b.pris) }));
         knapp.addEventListener('click', () => leggTil(b));

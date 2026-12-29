@@ -4,7 +4,7 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), http = require('node:http');
 const { createApp } = require('./server.js');
-const { regnPris, regnVarebil, regnBom } = require('./pris.js');
+const { regnPris, regnVarebil, regnBom, sokBom } = require('./pris.js');
 
 const ADMIN = 'sjef@eksempel.no', PW = 'bare-for-testing-1';
 const programFile = [path.join(__dirname, 'program.html'), path.join(__dirname, '..', 'DDD-analyse.html')].find(fs.existsSync);
@@ -212,6 +212,14 @@ test('bompriser: rabatt, rushtid og timesregel', () => {
   assert.equal(regnBom([v(fjell, 'vanlig', 'vanlig'), v(fjell, 'vanlig')], true).sum, 150, 'privat vei uten rabatt og timesregel');
   assert.equal(regnBom([v(sor, 'rush')], true).sum, 16, 'uten rushtidspris brukes vanlig pris');
   assert.deepEqual(regnBom([], true), { linjer: [], sum: 0 });
+});
+
+test('bomsøk tåler ulike skrivemåter av veinummer', () => {
+  const b = (navn, anlegg = '') => ({ navn, anlegg }), alle = [b('E39 Avkjøring', 'Nordpakken'), b('E 39 Øst'), b('E39 Nord'), b('Fv. 330 Hove'), b('E390 Annen')];
+  const navn = q => sokBom(alle, q).map(x => x.navn);
+  assert.deepEqual(navn('e39 øst'), ['E 39 Øst']); assert.deepEqual(navn('E 39 nord'), ['E39 Nord', 'E39 Avkjøring'], 'treff i navnet først');
+  assert.deepEqual(navn('fv330'), ['Fv. 330 Hove']); assert.deepEqual(navn('Fv 330 hove'), ['Fv. 330 Hove']);
+  assert.deepEqual(navn('  '), []); assert.deepEqual(navn('finnes ikke'), []);
 });
 
 test('bomlisten hentes fra vegdatabanken én gang i døgnet', async () => {
