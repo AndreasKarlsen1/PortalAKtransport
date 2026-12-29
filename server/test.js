@@ -196,8 +196,8 @@ test('prisen regnes riktig', () => {
 
 test('varebilprisen regnes riktig', () => {
   const satser = { vmin: 900, vtimer: 3, vtime: 200, vkm: 5 };
-  assert.deepEqual(regnVarebil({ timer: '5.5', km: '100', bom: '50.4', ferge: '80', tillegg: '100' }, satser),
-    { minste: 900, ekstra: 500, bil: 500, bom: 50, ferge: 80, tillegg: 100, pris: 2130, mva: 533, medMva: 2663, perKm: 21.3 });
+  assert.deepEqual(regnVarebil({ timer: '5.5', km: '100', bom: '50.4', tillegg: '100' }, satser),
+    { minste: 900, ekstra: 500, bil: 500, bom: 50, tillegg: 100, pris: 2050, mva: 513, medMva: 2563, perKm: 20.5 });
   assert.equal(regnVarebil({ timer: 3, venting: 1.5, km: 0 }, satser).ekstra, 300, 'venting teller som tid');
   const kort = regnVarebil({ timer: 1, km: 0 }, satser);
   assert.equal(kort.pris, 900, 'minsteprisen gjelder også korte turer'); assert.equal(kort.ekstra, 0); assert.equal(kort.perKm, null);
@@ -239,7 +239,8 @@ test('bomlisten hentes fra vegdatabanken én gang i døgnet', async () => {
   assert.equal(bommer[1].gruppe, null); assert.equal(bommer[1].rabatt, false);
   clock += 25 * 3600_000; apiStatus = 500; const feil = await hent(); apiStatus = 200;
   assert.equal(feil.status, 200, 'forrige liste brukes når Vegvesenet svikter'); assert.equal(JSON.parse(feil.text).bommer.length, 3);
-  assert.match((await call('GET', '/prising/varebil', { cookie: await cookie() })).text, /id="bomsok"/);
+  const vare = (await call('GET', '/prising/varebil', { cookie: await cookie() })).text;
+  assert.match(vare, /id="bomsok"/); assert.match(vare, />Bom og ferge, kr<\/label><input id="bom"/); assert.match(vare, /<dt>Bom og ferge<\/dt><dd data-ut="bom">/); assert.doesNotMatch(vare, /data-ut="ferge"/);
   assert.doesNotMatch((await call('GET', '/prising', { cookie: await cookie() })).text, /id="bomsok"/);
 });
 

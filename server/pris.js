@@ -19,10 +19,9 @@
     const ekstra = Math.round(Math.max(0, tall(tur.timer) + tall(tur.venting) - tall(satser.vtimer)) * tall(satser.vtime));
     const bil = Math.round(tall(tur.km) * tall(satser.vkm));
     const bom = Math.round(tall(tur.bom));
-    const ferge = Math.round(tall(tur.ferge));
     const tillegg = Math.round(tall(tur.tillegg));
-    const pris = minste + ekstra + bil + bom + ferge + tillegg;
-    return { minste, ekstra, bil, bom, ferge, tillegg, ...medMva(pris), perKm: tall(tur.km) ? Math.round(pris / tall(tur.km) * 100) / 100 : null };
+    const pris = minste + ekstra + bil + bom + tillegg;
+    return { minste, ekstra, bil, bom, tillegg, ...medMva(pris), perKm: tall(tur.km) ? Math.round(pris / tall(tur.km) * 100) / 100 : null };
   }
   // Bommer i kjørerekkefølge. tur og retur er '', 'vanlig' eller 'rush'.
   // Med timesregel betales bare den første bommen i samme gruppe hver vei.
@@ -80,8 +79,9 @@
         const l = r.linjer[i], gratis = ['tur', 'retur'].some(vei => v[vei] && !l[vei]);
         v.ut.textContent = kr(l.tur + l.retur) + (gratis ? ' (timesregel: betalt i en annen bom)' : '');
       });
-      f('bom').value = r.sum;
-      melding.textContent = valgte.length ? `Sum bom: ${kr(r.sum)}` : 'Ingen bommer er valgt.';
+      const ferge = tall(f('bomferge').value), sum = Math.round((r.sum + ferge) * 100) / 100;
+      f('bom').value = sum;
+      melding.textContent = `Bom ${kr(r.sum)} + ferge ${kr(ferge)} = ${kr(sum)}. Summen er lagt inn i prisen.`;
       vis();
     }
     function leggTil(bom) {
@@ -122,6 +122,7 @@
       else if (funn.length > 8) treff.append(lag('li', { textContent: `${funn.length - 8} til. Skriv mer for å snevre inn.` }));
     }
     sok.addEventListener('input', let_);
+    f('bomferge').addEventListener('input', oppdater);
     f('autopass').addEventListener('change', () => { if (valgte.length) oppdater(); });
     async function hentBommer() {
       melding.textContent = 'Henter bompriser …';
@@ -162,8 +163,7 @@
     if (svar.feil) { sist = ''; status.textContent = svar.feil + ' Tallene under er ikke oppdatert.'; return; }
     felt('km').value = svar.km;
     felt('timer').value = Math.ceil(svar.minutter / 30) / 2;
-    felt('bom').value = svar.bom; // summen gjelder både bom og ferge
-    felt('ferge').value = 0;
+    felt('bom').value = svar.bom;
     vis();
     status.textContent = `${svar.fra} – ${svar.til}${svar.retur ? ', tur/retur' : ''}: ${svar.km} km, ${Math.floor(svar.minutter / 60)} t ${svar.minutter % 60} min, bom og ferge ${svar.bom.toLocaleString('nb-NO')} kr.`;
     for (const p of svar.punkter) {
