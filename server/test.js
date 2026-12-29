@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), http = require('node:http');
 const { createApp } = require('./server.js');
 const { regnPris, regnVarebil, regnBom, sokBom } = require('./pris.js');
+const { sorterFiler } = require('./timelister.js');
 
 const ADMIN = 'sjef@eksempel.no', PW = 'bare-for-testing-1';
 const programFile = [path.join(__dirname, 'program.html'), path.join(__dirname, '..', 'DDD-analyse.html')].find(fs.existsSync);
@@ -36,15 +37,15 @@ const stop = () => new Promise(r => { server.close(r); server.closeAllConnection
 before(async () => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-')); await start(); });
 after(async () => { await stop(); fs.rmSync(dir, { recursive: true, force: true }); });
 
-function call(method, url, { cookie = '', form, headers = {} } = {}) {
+function call(method, url, { cookie = '', form, data, headers = {} } = {}) {
   return new Promise((resolve, reject) => {
-    const body = form ? new URLSearchParams(form).toString() : '';
+    const body = data ?? (form ? new URLSearchParams(form).toString() : '');
     const h = { ...(cookie && { cookie }), ...(method === 'POST' && { 'sec-fetch-site': 'same-origin', 'content-length': Buffer.byteLength(body) }), 'x-real-ip': 'test-' + (++ipNo), ...headers };
     for (const k in h) if (h[k] === undefined) delete h[k];
     const req = http.request({ host: '127.0.0.1', port, method, path: url, headers: h }, res => {
-      let text = ''; res.setEncoding('utf8');
-      res.on('data', d => { text += d; });
-      res.on('end', () => resolve({ status: res.statusCode, to: res.headers.location, headers: res.headers, text, cookie: (res.headers['set-cookie'] || [''])[0].split(';')[0] }));
+      const parts = [];
+      res.on('data', d => parts.push(d));
+      res.on('end', () => resolve({ status: res.statusCode, to: res.headers.location, headers: res.headers, raw: Buffer.concat(parts), text: Buffer.concat(parts).toString('utf8'), cookie: (res.headers['set-cookie'] || [''])[0].split(';')[0] }));
     });
     req.on('error', reject); req.end(body);
   });
@@ -94,7 +95,7 @@ test('starter ikke uten eierens e-postadresse', async () => {
 });
 
 test('uten innlogging vises ikke programmet', async () => {
-  for (const url of ['/', '/ddd', '/prising', '/prising/varebil', '/prising/bommer', '/pris.js','/konto', '/brukere', '/index.html', '/program.html', '/server.js', '/brukere.db', '/../server.js']) {
+  for (const url of ['/', '/ddd', '/prising', '/prising/varebil', '/prising/bommer', '/pris.js', '/timelister', '/timelister.js', '/timelister/fil/1', '/konto', '/brukere', '/index.html', '/program.html', '/server.js', '/brukere.db', '/../server.js']) {
     const r = await call('GET', url);
     assert.equal(r.status, 303, url); assert.equal(r.to, '/logg-inn'); assert.equal(r.text, '');
   }
@@ -307,6 +308,48 @@ test('administrator endrer satser, vanlig bruker kan bare bruke dem', async () =
   await stop(); await start();
   s = await side(bruker);
   assert.match(s.text, /data-dogn="2000" data-km="12.5" data-farlig="200" data-fortjeneste="0"/); assert.doesNotMatch(s.text, /Lagre satser/);
+});
+
+test('timelister: bare administrator laster opp, henter og sletter', async () => {
+  const admin = (await login(ADMIN, PW)).cookie, bruker = await activeUser(admin, 'Time', 'time@eksempel.no', 'time-sitt-passord');
+  const innhold = Buffer.from([0x50, 0x4b, 3, 4, 0, 255, 254, 10, 13]), enc = encodeURIComponent;
+  const last = (mappe, navn, data = innhold, cookie = admin, headers = {}) => call('POST', '/timelister/fil', { cookie, data, headers: { 'x-mappe': enc(mappe), 'x-navn': enc(navn), ...headers } });
+  const side = async () => (await call('GET', '/timelister', { cookie: admin })).text;
+  assert.match(await side(), /Ingen timelister/);
+  assert.equal((await last('Prøve 2027', "01 Måned (A) 'x' – kopi.xlsx")).status, 200);
+  assert.equal((await last('Prøve 2027', '<b>02.xlsx')).status, 200); assert.equal((await last('Annen', 'a.pdf')).status, 200);
+  let s = await side();
+  assert.match(s, /Prøve 2027 \(2 filer\)/); assert.match(s, /Annen \(1 fil\)/); assert.ok(!s.includes('<b>')); assert.ok(s.includes('&lt;b&gt;02.xlsx'));
+  const lenke = s.match(/href="(\/timelister\/fil\/\d+)">01 M/)[1], fil = await call('GET', lenke, { cookie: admin });
+  assert.deepEqual(fil.raw, innhold, 'filen er uendret');
+  assert.equal(fil.headers['content-disposition'], "attachment; filename*=UTF-8''01%20M%C3%A5ned%20%28A%29%20%27x%27%20%E2%80%93%20kopi.xlsx");
+  assert.equal(fil.headers['content-type'], 'application/octet-stream'); assert.equal(fil.headers['x-content-type-options'], 'nosniff');
+  // Samme navn erstatter, og gir ikke en ekstra fil.
+  await last('Annen', 'a.pdf', Buffer.from('ny')); s = await side();
+  assert.match(s, /Annen \(1 fil\)/); assert.equal((await call('GET', s.match(/href="(\/timelister\/fil\/\d+)">a\.pdf/)[1], { cookie: admin })).text, 'ny');
+  for (const [m, n, d] of [['M', 'a.html'], ['M', 'a.exe'], ['M', '../a.xlsx'], ['M', 'a\\b.xlsx'], ['M', 'a\nb.xlsx'], ['', 'a.xlsx'], ['M', ''], ['M', 'a.xlsx', Buffer.alloc(0)], ['M', 'x'.repeat(200) + '.xlsx']])
+    assert.equal((await last(m, n, d)).status, 400, n);
+  assert.equal((await last('M', 'a.xlsx', innhold, admin, { 'x-navn': '%E0%A4%A' })).status, 400);
+  assert.equal((await last('M', 'a.xlsx', Buffer.alloc(5_000_001))).status, 413);
+  assert.equal((await last('M', 'a.xlsx', innhold, admin, { 'sec-fetch-site': 'cross-site' })).status, 403);
+  // Vanlige brukere ser, henter, laster opp og sletter ingenting.
+  assert.doesNotMatch((await call('GET', '/', { cookie: bruker })).text, /timelister/); assert.match((await call('GET', '/', { cookie: admin })).text, /href="\/timelister"/);
+  for (const url of ['/timelister', lenke]) { const r = await call('GET', url, { cookie: bruker }); assert.equal(r.status, 403); assert.ok(!r.text.includes('Prøve')); }
+  assert.equal((await last('M', 'a.xlsx', innhold, bruker)).status, 403);
+  const slett = (form, cookie = admin) => call('POST', '/timelister/slett', { cookie, form });
+  assert.equal((await slett({ mappe: 'Annen' }, bruker)).status, 403); assert.equal((await call('POST', '/timelister/fil', { data: innhold })).to, '/logg-inn');
+  await stop(); await start();
+  s = await side(); assert.match(s, /Prøve 2027 \(2 filer\)/, 'ligger der etter omstart'); assert.match(s, /Annen \(1 fil\)/);
+  assert.equal((await slett({ id: lenke.split('/').at(-1) })).status, 200); assert.equal((await call('GET', lenke, { cookie: admin })).status, 404);
+  assert.match(await side(), /Prøve 2027 \(1 fil\)/);
+  assert.equal((await slett({ mappe: 'Annen' })).status, 200); assert.equal((await slett({ mappe: 'Annen' })).status, 404); assert.equal((await slett({})).status, 404);
+  assert.match(await side(), /Prøve 2027 \(1 fil\)/);
+});
+
+test('mappevalget hopper over låsefiler og andre filtyper', () => {
+  const f = p => ({ name: p.split('/').at(-1), webkitRelativePath: p }), { med, hoppet } = sorterFiler([f('A/1.xlsx'), f('A/B/2.XLSX'), f('A/~$1.xlsx'), f('A/desktop.ini'), { name: 'løs.pdf' }]);
+  assert.deepEqual(med.map(m => [m.mappe, m.navn]), [['A', '1.xlsx'], ['A/B', '2.XLSX'], ['Timelister', 'løs.pdf']]);
+  assert.deepEqual(hoppet, ['~$1.xlsx', 'desktop.ini']);
 });
 
 test('skjemaer fra andre nettsteder avvises', async () => {
