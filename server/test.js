@@ -4,11 +4,12 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), http = require('node:http');
 const { createApp } = require('./server.js');
+const { regnPris } = require('./pris.js');
 
 const ADMIN = 'sjef@eksempel.no', PW = 'bare-for-testing-1';
 const programFile = [path.join(__dirname, 'program.html'), path.join(__dirname, '..', 'DDD-analyse.html')].find(fs.existsSync);
 let dir, server, port, clock = Date.now(), ipNo = 0;
-const options = () => ({ dbFile: path.join(dir, 'test.db'), programFile, adminEmail: ADMIN, now: () => clock });
+const options = () => ({ dbFile: path.join(dir, 'test.db'), programFile, adminEmail: ADMIN, startRates: { dogn: '1000', km: '10' }, now: () => clock });
 const start = async () => { server = await createApp(options()); await new Promise(r => server.listen(0, '127.0.0.1', r)); port = server.address().port; };
 const stop = () => new Promise(r => { server.close(r); server.closeAllConnections(); });
 
@@ -73,7 +74,7 @@ test('starter ikke uten eierens e-postadresse', async () => {
 });
 
 test('uten innlogging vises ikke programmet', async () => {
-  for (const url of ['/', '/ddd', '/konto', '/brukere', '/index.html', '/program.html', '/server.js', '/brukere.db', '/../server.js']) {
+  for (const url of ['/', '/ddd', '/prising', '/pris.js','/konto', '/brukere', '/index.html', '/program.html', '/server.js', '/brukere.db', '/../server.js']) {
     const r = await call('GET', url);
     assert.equal(r.status, 303, url); assert.equal(r.to, '/logg-inn'); assert.equal(r.text, '');
   }
@@ -87,7 +88,7 @@ test('administrator kommer inn og ser programmet', async () => {
   const c = r.headers['set-cookie'][0];
   for (const x of ['__Host-', 'HttpOnly', 'Secure', 'SameSite=Lax']) assert.ok(c.includes(x), x);
   const hjem = await call('GET', '/', { cookie: r.cookie });
-  assert.equal(hjem.status, 200); assert.match(hjem.text, /href="\/ddd"/); assert.match(hjem.text, /Kommer senere/);
+  assert.equal(hjem.status, 200); assert.match(hjem.text, /href="\/ddd"/); assert.match(hjem.text, /href="\/prising"/);
   const p = await call('GET', '/ddd', { cookie: r.cookie });
   assert.equal(p.status, 200); assert.match(p.text, /<h1>Kjøre- og hviletid<\/h1>/); assert.match(p.text, /href="\/brukere"/);
   assert.equal(p.headers['cache-control'], 'no-store');
@@ -157,6 +158,34 @@ test('administrator kan ikke stenge seg selv ute, og e-post er unik', async () =
   for (const what of ['sperr', 'rolle', 'passord']) assert.equal((await call('POST', '/brukere/' + what, { cookie: admin, form: { id: 1 } })).status, 400);
   assert.equal((await call('POST', '/brukere/ny', { cookie: admin, form: { navn: 'Kopi', epost: 'SJEF@eksempel.no' } })).status, 409);
   assert.equal((await call('POST', '/brukere/ny', { cookie: admin, form: { navn: 'Kopi', epost: 'ikke-epost' } })).status, 400);
+});
+
+test('prisen regnes riktig', () => {
+  const satser = { dogn: 1000, km: 10, fortjeneste: 0 };
+  assert.deepEqual(regnPris({ dogn: 1.5, km: 200, bom: 300 }, satser),
+    { sjafor: 1500, bil: 2000, bom: 300, kostnad: 3800, fortjeneste: 0, pris: 3800, mva: 950, medMva: 4750 });
+  const med = regnPris({ dogn: '1', km: '100', bom: '' }, { dogn: '1000', km: '10', fortjeneste: '20' });
+  assert.equal(med.pris, 2500); assert.equal(med.fortjeneste, 500);
+  assert.equal(regnPris({ dogn: -1, km: 'x', bom: undefined }, satser).medMva, 0);
+  const skjev = regnPris({ dogn: 0.5, km: 33.3, bom: 12.5 }, { dogn: 999, km: 7.77, fortjeneste: 13 });
+  assert.equal(skjev.sjafor + skjev.bil + skjev.bom + skjev.fortjeneste, skjev.pris);
+});
+
+test('administrator endrer satser, vanlig bruker kan bare bruke dem', async () => {
+  const admin = (await login(ADMIN, PW)).cookie, bruker = await activeUser(admin, 'Pris', 'pris@eksempel.no', 'pris-sitt-passord');
+  const side = c => call('GET', '/prising', { cookie: c }), lagre = (c, form) => call('POST', '/prising', { cookie: c, form });
+  let s = await side(admin);
+  assert.match(s.text, /data-dogn="1000" data-km="10" data-fortjeneste="0"/); assert.match(s.text, /Lagre satser/);
+  assert.match(s.headers['content-security-policy'], /script-src 'self'/);
+  assert.equal((await call('GET', '/pris.js', { cookie: admin })).status, 200);
+  for (const form of [{ dogn: 'x', km: 1, fortjeneste: 1 }, { dogn: 1, km: -1, fortjeneste: 1 }, { dogn: 1, km: 1, fortjeneste: 91 }, { dogn: 1, km: 1 }])
+    assert.equal((await lagre(admin, form)).status, 400);
+  assert.equal((await lagre(bruker, { dogn: 1, km: 1, fortjeneste: 1 })).status, 403);
+  assert.match((await side(bruker)).text, /data-dogn="1000" data-km="10"/, 'ingen av de avviste ble lagret');
+  assert.equal((await lagre(admin, { dogn: '2000', km: '12,5', fortjeneste: '0' })).status, 200);
+  await stop(); await start();
+  s = await side(bruker);
+  assert.match(s.text, /data-dogn="2000" data-km="12.5" data-fortjeneste="0"/); assert.doesNotMatch(s.text, /Lagre satser/);
 });
 
 test('skjemaer fra andre nettsteder avvises', async () => {

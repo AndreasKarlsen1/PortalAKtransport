@@ -71,7 +71,10 @@ th,td{text-align:left;padding:11px 14px;border-bottom:1px solid #eceff2;font-siz
 td form{display:inline-block;margin:2px 4px 2px 0}.off{color:#b3261e;font-weight:600}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px}
 .tile{display:block;min-height:190px;color:inherit;text-decoration:none}.tile svg{width:44px;height:44px;display:block;margin-bottom:10px}
-a.tile:hover{border-color:#2370cd}.later{background:none;border-style:dashed}
+a.tile:hover{border-color:#2370cd}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:20px;align-items:start}
+dl{display:grid;grid-template-columns:1fr auto;margin:8px 0 0}dt,dd{margin:0;padding:8px 0;border-bottom:1px solid #eceff2}dd{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.big{font-weight:600;font-size:20px;padding:14px 0}
 code{font:600 18px/1.4 ui-monospace,Consolas,monospace;user-select:all}`;
 
 const html = (title, body) => `<!DOCTYPE html>
@@ -89,8 +92,27 @@ const loginPage = (email = '', error = '') => html('Logg inn', `<main class="cen
 
 const homePage = u => html('Startside', `${topBar(u)}<main class="page"><h1>Hva vil du gjøre?</h1><div class="tiles">
 <a class="card tile" href="/ddd"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M2 38h40" stroke="#8a939e" stroke-width="2"/><path d="M4 30h6v8H4zM30 24h4v14h-4z" fill="#8a939e"/><path d="M12 8h8v30h-8zM22 8h6v30h-6zM36 14h5v24h-5z" fill="#2370cd"/></svg><h2>DDD-filer</h2><p class="muted">Sjekk kjøre- og hviletid fra førerkort og fartsskriver.</p></a>
-<div class="card tile later"><svg viewBox="0 0 44 44" aria-hidden="true"><rect x="7" y="3" width="30" height="38" rx="4" fill="none" stroke="#8a939e" stroke-width="3"/><path d="M13 10h18v7H13zM13 23h4v4h-4zM20 23h4v4h-4zM27 23h4v4h-4zM13 31h4v4h-4zM20 31h4v4h-4zM27 31h4v4h-4z" fill="#8a939e"/></svg><h2>Prising</h2><p class="muted">Kommer senere.</p></div>
+<a class="card tile" href="/prising"><svg viewBox="0 0 44 44" aria-hidden="true"><rect x="7" y="3" width="30" height="38" rx="4" fill="none" stroke="#2370cd" stroke-width="3"/><path d="M13 10h18v7H13z" fill="#2370cd"/><path d="M13 23h4v4h-4zM20 23h4v4h-4zM27 23h4v4h-4zM13 31h4v4h-4zM20 31h4v4h-4zM27 31h4v4h-4z" fill="#8a939e"/></svg><h2>Prising</h2><p class="muted">Regn ut pris på et oppdrag.</p></a>
 </div></main>`);
+
+const RATES = { dogn: ['Sjåfør, kr per døgn', 100_000], km: ['Bil, kr per km', 1000], fortjeneste: ['Fortjeneste, % av prisen', 90] };
+const nok = n => n.toLocaleString('nb-NO', { maximumFractionDigits: 2 });
+const pricePage = (u, r, error = '', ok = '') => html('Prising', `${topBar(u)}<main class="page"><h1>Prising</h1>${note('err', error)}${note('ok', ok)}
+<div class="cols"><form class="card" id="tur" data-dogn="${r.dogn}" data-km="${r.km}" data-fortjeneste="${r.fortjeneste}" autocomplete="off"><h2>Oppdraget</h2>
+<label for="dogn">Antall døgn</label><input id="dogn" type="number" min="0" step="0.5" value="1">
+<label for="km">Kilometer</label><input id="km" type="number" min="0" step="any" value="0">
+<label for="bom">Bom og ferge, kr</label><input id="bom" type="number" min="0" step="any" value="0"></form>
+<section class="card" aria-live="polite" aria-atomic="true"><h2>Pris</h2><dl>
+<dt>Sjåfør (${nok(r.dogn)} kr per døgn)</dt><dd id="ut-sjafor"></dd>
+<dt>Bil (${nok(r.km)} kr per km)</dt><dd id="ut-bil"></dd>
+<dt>Bom og ferge</dt><dd id="ut-bomsum"></dd>
+<dt>Fortjeneste (${nok(r.fortjeneste)} %)</dt><dd id="ut-fortjeneste"></dd>
+<dt class="big">Pris eks. mva.</dt><dd class="big" id="ut-pris"></dd>
+<dt>Mva. 25 %</dt><dd id="ut-mva"></dd>
+<dt>Pris inkl. mva.</dt><dd id="ut-medMva"></dd></dl></section></div>
+${u.role === 'admin' ? `<form class="card" method="post" action="/prising" autocomplete="off"><h2>Satser</h2><p class="muted">Gjelder for alle som bruker prisingen. Bare administrator kan endre dem.</p><div class="row">${
+  Object.entries(RATES).map(([k, [label, max]]) => `<div><label for="s-${k}">${label}</label><input id="s-${k}" name="${k}" type="number" min="0" max="${max}" step="0.01" required value="${r[k]}"></div>`).join('')
+}</div><button class="go">Lagre satser</button></form>` : ''}</main><script src="/pris.js"></script>`);
 
 const accountPage =(u, error = '', ok = '') => html('Min konto', `${topBar(u)}<main class="page"><form class="card" method="post" action="/konto">
 <h1>${u.must_change ? 'Velg ditt eget passord' : 'Min konto'}</h1><p class="muted">${esc(u.name)}, ${esc(u.email)}</p>
@@ -125,7 +147,7 @@ const setupPage = ({ error = '', name = '', email = '' } = {}) => html('Første 
 <label for="ny2">Gjenta passordet</label><input id="ny2" name="ny2" type="password" autocomplete="new-password" required maxlength="${MAX_PASSWORD}">
 <button class="go">Lagre og logg inn</button></form></main>`);
 
-async function createApp({ dbFile, programFile, adminEmail, now = Date.now }) {
+async function createApp({ dbFile, programFile, adminEmail, startRates = {}, now = Date.now }) {
   const owner = normEmail(adminEmail);
   if (!validEmail(owner)) throw new Error('ADMIN_EPOST mangler eller er ugyldig.');
   const db = new DatabaseSync(dbFile);
@@ -133,7 +155,8 @@ async function createApp({ dbFile, programFile, adminEmail, now = Date.now }) {
     CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE, password TEXT NOT NULL,
       role TEXT NOT NULL CHECK (role IN ('admin','user')), blocked INTEGER NOT NULL DEFAULT 0, must_change INTEGER NOT NULL DEFAULT 0, last_login INTEGER);
     CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      created INTEGER NOT NULL, seen INTEGER NOT NULL);`);
+      created INTEGER NOT NULL, seen INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS rates (name TEXT PRIMARY KEY, value REAL NOT NULL);`);
   const get = (sql, ...a) => db.prepare(sql).get(...a);
   const all = (sql, ...a) => db.prepare(sql).all(...a);
   const run = (sql, ...a) => db.prepare(sql).run(...a);
@@ -141,7 +164,23 @@ async function createApp({ dbFile, programFile, adminEmail, now = Date.now }) {
   // Førstegangssiden finnes bare så lenge databasen er tom, og krever koden fra loggen.
   let setupCode = get('SELECT 1 AS x FROM users LIMIT 1') ? '' : crypto.randomBytes(12).toString('hex').match(/.{6}/g).join('-');
 
+  // Lagrede satser gjelder foran startsatsene fra Railway.
+  const parseRate = (k, v) => {
+    const s = String(v ?? '').trim().replace(',', '.'), n = Number(s);
+    return s && n >= 0 && n <= RATES[k][1] ? n : null;
+  };
+  const getRates = () => Object.fromEntries(Object.keys(RATES).map(k =>
+    [k, get('SELECT value FROM rates WHERE name = ?', k)?.value ?? parseRate(k, startRates[k]) ?? 0]));
+  async function saveRates(req, res, me) {
+    const f = await readForm(req), next = Object.keys(RATES).map(k => [k, parseRate(k, f.get(k))]);
+    const bad = next.find(([, v]) => v === null);
+    if (bad) return send(res, 400, pricePage(me, getRates(), `«${RATES[bad[0]][0]}» må være et tall fra 0 til ${nok(RATES[bad[0]][1])}.`));
+    for (const [k, v] of next) run('INSERT INTO rates (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value', k, v);
+    send(res, 200, pricePage(me, getRates(), '', 'Satsene er lagret.'));
+  }
+
   const css = CSS.trim();
+  const priceJs = fs.readFileSync(path.join(__dirname, 'pris.js'), 'utf8');
   const program = fs.readFileSync(programFile, 'utf8');
   if (!program.includes('<body>')) throw new Error('Fant ikke <body> i programmet.');
   const bar = u => `<nav class="no-print" style="display:flex;flex-wrap:wrap;gap:4px 18px;padding:8px 20px;font-size:14px;background:#fff;color:#191919;border-bottom:1px solid #dfe3e8"><strong style="margin-right:auto">AK Transport</strong><a style="color:#1c5fb0" href="/">Startside</a>${
@@ -311,6 +350,12 @@ async function createApp({ dbFile, programFile, adminEmail, now = Date.now }) {
       res.setHeader('Content-Security-Policy', "frame-ancestors 'none'"); // programmet har sin egen, strengere regel i siden
       return send(res, 200, program.replace('<body>', () => '<body>' + bar(me)));
     }
+    if (url === '/pris.js' && !post) return send(res, 200, priceJs, 'text/javascript; charset=utf-8');
+    if (url === '/prising') {
+      res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'self'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+      if (!post) return send(res, 200, pricePage(me, getRates()));
+      return me.role === 'admin' ? saveRates(req, res, me) : send(res, 403, pricePage(me, getRates(), 'Bare administrator kan endre satsene.'));
+    }
     if (url === '/brukere' || url.startsWith('/brukere/')) {
       if (me.role !== 'admin') return send(res, 403, html('Ingen tilgang', `${topBar(me)}<main class="page"><h1>Bare administrator har tilgang hit</h1></main>`));
       if (url === '/brukere' && !post) return send(res, 200, usersPage(me, listUsers()));
@@ -339,7 +384,8 @@ if (require.main === module) {
   createApp({
     dbFile: path.join(dir, 'brukere.db'),
     programFile: path.join(__dirname, 'program.html'),
-    adminEmail: process.env.ADMIN_EPOST
+    adminEmail: process.env.ADMIN_EPOST,
+    startRates: { dogn: process.env.PRIS_DOGN, km: process.env.PRIS_KM }
   }).then(server => {
     server.listen(port, () => {
       console.log('Portalen kjører på port ' + port);
