@@ -9,7 +9,17 @@ const { regnPris, regnVarebil } = require('./pris.js');
 const ADMIN = 'sjef@eksempel.no', PW = 'bare-for-testing-1';
 const programFile = [path.join(__dirname, 'program.html'), path.join(__dirname, '..', 'DDD-analyse.html')].find(fs.existsSync);
 let dir, server, port, clock = Date.now(), ipNo = 0;
-const options = () => ({ dbFile: path.join(dir, 'test.db'), programFile, adminEmail: ADMIN, startRates: { dogn: '1000', km: '10', farlig: '100', vmin: '900', vtimer: '3', vtime: '200', vkm: '5' }, now: () => clock });
+// Etterligner API-et slik det er beskrevet på developer.dib.no.
+let apiKall = [], apiStatus = 200;
+const rutesvar = (km, tid, pris, navn) => [{ Name: 'E39', DistanseNice: km, TidNice: tid, Kostnad: pris * 2, Rabattert: pris, AvgiftsPunkter: [{ Navn: navn, Avgifter: [{ Feetype: 'bompenger', Pris: pris * 2, PrisRabbattert: pris }] }] }];
+async function falskApi(url, o) {
+  apiKall.push({ url, ...o });
+  const svar = data => new Response(JSON.stringify(data), { status: apiStatus });
+  if (apiStatus !== 200) return svar({});
+  if (url.includes('/GetGooglePlaces/')) return svar(url.includes('Ukjent') ? [] : [{ Name: decodeURIComponent(url.split('/').at(-2)) + ', Norge', Id: 'x', Latitude: '58.8', Longitude: '5.7' }]);
+  return svar({ Tur: rutesvar('286 km', '5 timer 43 min', 451.6, 'Ferje <b>A</b>'), Retur: JSON.parse(o.body).Retur === '1' ? rutesvar('286 km', '5 timer 44 min', 451.6, 'Bom B') : [] });
+}
+const options = () => ({ dbFile: path.join(dir, 'test.db'), programFile, adminEmail: ADMIN, startRates: { dogn: '1000', km: '10', farlig: '100', vmin: '900', vtimer: '3', vtime: '200', vkm: '5' }, routeKey: 'test-nokkel', fetchImpl: falskApi, now: () => clock });
 const start = async () => { server = await createApp(options()); await new Promise(r => server.listen(0, '127.0.0.1', r)); port = server.address().port; };
 const stop = () => new Promise(r => { server.close(r); server.closeAllConnections(); });
 
@@ -178,8 +188,36 @@ test('varebilprisen regnes riktig', () => {
   const satser = { vmin: 900, vtimer: 3, vtime: 200, vkm: 5 };
   assert.deepEqual(regnVarebil({ timer: '5.5', km: '100', bom: '50.4', tillegg: '100' }, satser),
     { minste: 900, ekstra: 500, bil: 500, bom: 50, tillegg: 100, pris: 2050, mva: 513, medMva: 2563, perKm: 20.5 });
+  assert.equal(regnVarebil({ timer: 3, venting: 1.5, km: 0 }, satser).ekstra, 300, 'venting teller som tid');
   const kort = regnVarebil({ timer: 1, km: 0 }, satser);
   assert.equal(kort.pris, 900, 'minsteprisen gjelder også korte turer'); assert.equal(kort.ekstra, 0); assert.equal(kort.perKm, null);
+});
+
+test('bestemmelsessted gir km, tid, bom og ferge', async () => {
+  const { parseKm, parseMinutes } = require('./rute.js');
+  assert.deepEqual(['83 km', '1 083 km', '83,4 km', '', undefined].map(parseKm), [83, 1083, 83.4, null, null]);
+  assert.deepEqual(['1 time 58 min', '5 timer 43 min', '45 min', '2 timer', '1 dag 2 timer', ''].map(parseMinutes), [118, 343, 45, 120, 1560, null]);
+  const cookie = (await login(ADMIN, PW)).cookie;
+  const form = { fra: 'Sandnes', til: 'Mongstad', retur: '1', avreise: '2027-01-15T07:45', drivstoff: 'diesel', lengde: 'kort' };
+  const spor = (x = {}, extra) => call('POST', '/prising/rute', { cookie, form: { ...form, ...x }, ...extra });
+  apiKall = [];
+  const r = await spor(), svar = JSON.parse(r.text);
+  assert.equal(r.status, 200);
+  assert.deepEqual(svar, { fra: 'Sandnes, Norge', til: 'Mongstad, Norge', retur: true, km: 572, minutter: 687, bom: 903.2, punkter: [{ name: 'Ferje <b>A</b>', price: 451.6 }, { name: 'Bom B', price: 451.6 }] });
+  const sendt = JSON.parse(apiKall.at(-1).body);
+  assert.equal(sendt.Dato_yyyymmdd, '20270115'); assert.equal(sendt.Tidspunkt_hhmm, '0745'); assert.equal(sendt.Litenbiltype, 2); assert.equal(sendt.Bilsize, 1);
+  assert.ok(apiKall.every(k => k.headers['Ocp-Apim-Subscription-Key'] === 'test-nokkel')); assert.ok(!r.text.includes('test-nokkel'));
+  await spor(); assert.equal(apiKall.length, 3, 'samme oppslag hentes ikke på nytt');
+  assert.equal(JSON.parse((await spor({ retur: '0' })).text).km, 286);
+  assert.equal((await spor({ til: '' })).status, 400); assert.equal((await spor({ avreise: 'x' })).status, 400); assert.equal((await spor({ drivstoff: 'constructor' })).status, 400);
+  assert.match((await spor({ til: 'Ukjent' })).text, /Fant ikke stedet/);
+  assert.equal((await call('POST', '/prising/rute', { form })).to, '/logg-inn');
+  assert.equal((await spor({}, { headers: { 'sec-fetch-site': 'cross-site' } })).status, 403);
+  apiStatus = 429; assert.match((await spor({ til: 'Bergen' })).text, /Kvoten/);
+  apiStatus = 401; assert.match((await spor({ til: 'Bergen' })).text, /API-nøkkelen/);
+  apiStatus = 200; assert.equal((await spor({ til: 'Bergen' })).status, 200, 'feil huskes ikke');
+  const side = (await call('GET', '/prising/varebil', { cookie })).text;
+  assert.match(side, /id="til"/); assert.ok(!side.includes('test-nokkel'));
 });
 
 test('varebil har egne satser som ikke påvirker lastebil', async () => {

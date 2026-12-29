@@ -6,6 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { promisify } = require('node:util');
 const { DatabaseSync } = require('node:sqlite');
+const { createRoute } = require('./rute.js');
 
 const scrypt = promisify(crypto.scrypt);
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
@@ -73,6 +74,7 @@ td form{display:inline-block;margin:2px 4px 2px 0}.off{color:#b3261e;font-weight
 .tile{display:block;min-height:190px;color:inherit;text-decoration:none}.tile svg{width:44px;height:44px;display:block;margin-bottom:10px}
 a.tile:hover{border-color:#2370cd}
 .tabs{display:flex;gap:8px}.tabs a{padding:8px 18px;border:1px solid #8a939e;border-radius:6px;background:#fff;color:#191919;text-decoration:none}.tabs a[aria-current]{background:#2370cd;border-color:#2370cd;color:#fff;font-weight:600}
+.check{display:flex;gap:8px;align-items:center}.check input{width:20px;height:20px}ul{margin:8px 0 0;padding-left:20px;font-size:14px}
 .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:20px;align-items:start}
 dl{display:grid;grid-template-columns:1fr auto;margin:8px 0 0}dt,dd{margin:0;padding:8px 0;border-bottom:1px solid #eceff2}dd{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .big{font-weight:600;font-size:20px;padding:14px 0}
@@ -106,23 +108,30 @@ const nok = n => n.toLocaleString('nb-NO', { maximumFractionDigits: 2 });
 const field = (id, label, value, step = 'any') => `<label for="${id}">${label}</label><input id="${id}" type="number" min="0" step="${step}" value="${value}">`;
 const line = (label, key, cls = '') => `<dt${cls}>${label}</dt><dd${cls} data-ut="${key}"></dd>`;
 const totals = line('Pris eks. mva.', 'pris', ' class="big"') + line('Mva. 25 %', 'mva') + line('Pris inkl. mva.', 'medMva');
+const ROUTE_FIELDS = `<div id="rute"><label for="fra">Fra</label><input id="fra" type="text" maxlength="100" value="Sandnes">
+<label for="til">Bestemmelsessted</label><input id="til" type="text" maxlength="100" value="Mongstad">
+<label class="check"><input id="retur" type="checkbox" checked> Tur/retur</label>
+<label for="avreise">Avreise</label><input id="avreise" type="datetime-local">
+<label for="lengde">Bilens lengde</label><select id="lengde"><option value="kort">Under 6 meter</option><option value="lang">6–8 meter</option></select>
+<label for="drivstoff">Drivstoff</label><select id="drivstoff"><option value="diesel">Diesel</option><option value="bensin">Bensin</option><option value="el">Elbil</option></select>
+<button type="button" id="hent" class="go">Hent bom og ferge</button><p class="hint" id="rutestatus" role="status"></p><ul id="punkter"></ul></div>`;
 const PRICE_VIEW = {
   lastebil: r => ({
     fields: field('dogn', 'Antall døgn', 1, 0.5) + field('km', 'Kilometer', 0) + field('bom', 'Bom og ferge, kr', 0) + field('avsendere', 'Farlig gods, antall avsendere', 0, 1),
     lines: line(`Sjåfør (${nok(r.dogn)} kr per døgn)`, 'sjafor') + line(`Bil (${nok(r.km)} kr per km)`, 'bil') + line('Bom og ferge', 'bom')
       + line(`Farlig gods (${nok(r.farlig)} kr per avsender)`, 'farlig') + line(`Fortjeneste (${nok(r.fortjeneste)} %)`, 'fortjeneste') + totals
   }),
-  varebil: r => ({
-    fields: '<p class="muted">Utfylt med Sandnes–Mongstad tur/retur som eksempel. Skriv inn din egen tur.</p>'
-      + field('timer', 'Timer totalt, med retur og venting', 12, 0.5) + field('km', 'Kilometer totalt, med retur', 572) + field('bom', 'Bom og ferge, kr', 903)
-      + '<p class="hint"><a href="https://bompengekalkulator.no" target="_blank" rel="noopener noreferrer">Finn km, tid, bom og ferge</a> (åpnes i ny fane)</p>'
+  varebil: (r, auto) => ({
+    fields: '<p class="muted">Utfylt med Sandnes–Mongstad tur/retur som eksempel. Skriv inn din egen tur.</p>' + (auto ? ROUTE_FIELDS
+      : '<p class="hint">Automatisk henting av bom og ferge er ikke slått på ennå. <a href="https://bompengekalkulator.no" target="_blank" rel="noopener noreferrer">Finn km, tid, bom og ferge</a> (åpnes i ny fane)</p>')
+      + field('timer', 'Kjøretid totalt, timer', 11.5, 0.5) + field('venting', 'Lasting, lossing og venting, timer', 0.5, 0.5) + field('km', 'Kilometer totalt', 572) + field('bom', 'Bom og ferge, kr', 903)
       + field('tillegg', 'Andre tillegg, kr (overtid, overnatting)', 0),
     lines: line(`Minstepris (${nok(r.vtimer)} timer)`, 'minste') + line(`Timer utover ${nok(r.vtimer)} (${nok(r.vtime)} kr per time)`, 'ekstra') + line(`Bil (${nok(r.vkm)} kr per km)`, 'bil')
       + line('Bom og ferge', 'bom') + line('Andre tillegg', 'tillegg') + totals + line('Eks. mva. per km', 'perKm')
   })
 };
-const pricePage = (u, r, type, error = '', ok = '') => {
-  const v = PRICE_VIEW[type](r);
+const pricePage = (u, r, type, auto, error = '', ok = '') => {
+  const v = PRICE_VIEW[type](r, auto);
   const tab = (t, label) => `<a href="${priceUrl(t)}"${t === type ? ' aria-current="page"' : ''}>${label}</a>`;
   return html(type === 'varebil' ? 'Prising varebil' : 'Prising lastebil', `${topBar(u)}<main class="page"><h1>Prising</h1>
 <nav class="tabs" aria-label="Velg bil">${tab('lastebil', 'Lastebil')}${tab('varebil', 'Varebil')}</nav>${note('err', error)}${note('ok', ok)}
@@ -166,7 +175,7 @@ const setupPage = ({ error = '', name = '', email = '' } = {}) => html('Første 
 <label for="ny2">Gjenta passordet</label><input id="ny2" name="ny2" type="password" autocomplete="new-password" required maxlength="${MAX_PASSWORD}">
 <button class="go">Lagre og logg inn</button></form></main>`);
 
-async function createApp({ dbFile, programFile, adminEmail, startRates = {}, now = Date.now }) {
+async function createApp({ dbFile, programFile, adminEmail, startRates = {}, routeKey, fetchImpl, now = Date.now }) {
   const owner = normEmail(adminEmail);
   if (!validEmail(owner)) throw new Error('ADMIN_EPOST mangler eller er ugyldig.');
   const db = new DatabaseSync(dbFile);
@@ -183,6 +192,16 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, now
   // Førstegangssiden finnes bare så lenge databasen er tom, og krever koden fra loggen.
   let setupCode = get('SELECT 1 AS x FROM users LIMIT 1') ? '' : crypto.randomBytes(12).toString('hex').match(/.{6}/g).join('-');
 
+  const findRoute = routeKey ? createRoute({ key: routeKey, fetchImpl, now }) : null;
+  async function route(req, res) {
+    const f = await readForm(req), json = (status, data) => send(res, status, JSON.stringify(data), 'application/json; charset=utf-8');
+    if (!findRoute) return json(503, { feil: 'Automatisk henting er ikke slått på.' });
+    try { return json(200, await findRoute(Object.fromEntries(f))); } catch (e) {
+      if (!e.visible) throw e;
+      return json(e.status, { feil: e.message });
+    }
+  }
+
   // Lagrede satser gjelder foran startsatsene fra Railway.
   const parseRate = (k, v) => {
     const s = String(v ?? '').trim().replace(',', '.'), n = Number(s);
@@ -193,9 +212,9 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, now
   async function saveRates(req, res, me, type) {
     const f = await readForm(req), next = PRICING[type].map(k => [k, parseRate(k, f.get(k))]);
     const bad = next.find(([, v]) => v === null);
-    if (bad) return send(res, 400, pricePage(me, getRates(), type, `«${RATES[bad[0]][0]}» må være et tall fra 0 til ${nok(RATES[bad[0]][1])}.`));
+    if (bad) return send(res, 400, pricePage(me, getRates(), type, !!findRoute, `«${RATES[bad[0]][0]}» må være et tall fra 0 til ${nok(RATES[bad[0]][1])}.`));
     for (const [k, v] of next) run('INSERT INTO rates (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value', k, v);
-    send(res, 200, pricePage(me, getRates(), type, '', 'Satsene er lagret.'));
+    send(res, 200, pricePage(me, getRates(), type, !!findRoute, '', 'Satsene er lagret.'));
   }
 
   const css = CSS.trim();
@@ -370,11 +389,12 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, now
       return send(res, 200, program.replace('<body>', () => '<body>' + bar(me)));
     }
     if (url === '/pris.js' && !post) return send(res, 200, priceJs, 'text/javascript; charset=utf-8');
+    if (url === '/prising/rute' && post) return route(req, res);
     if (url === '/prising' || url === '/prising/varebil') {
       const type = url === '/prising' ? 'lastebil' : 'varebil';
-      res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'self'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
-      if (!post) return send(res, 200, pricePage(me, getRates(), type));
-      return me.role === 'admin' ? saveRates(req, res, me, type) : send(res, 403, pricePage(me, getRates(), type, 'Bare administrator kan endre satsene.'));
+      res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+      if (!post) return send(res, 200, pricePage(me, getRates(), type, !!findRoute));
+      return me.role === 'admin' ? saveRates(req, res, me, type) : send(res, 403, pricePage(me, getRates(), type, !!findRoute, 'Bare administrator kan endre satsene.'));
     }
     if (url === '/brukere' || url.startsWith('/brukere/')) {
       if (me.role !== 'admin') return send(res, 403, html('Ingen tilgang', `${topBar(me)}<main class="page"><h1>Bare administrator har tilgang hit</h1></main>`));
@@ -405,6 +425,7 @@ if (require.main === module) {
     dbFile: path.join(dir, 'brukere.db'),
     programFile: path.join(__dirname, 'program.html'),
     adminEmail: process.env.ADMIN_EPOST,
+    routeKey: process.env.BOMPENGE_NOKKEL,
     startRates: { dogn: process.env.PRIS_DOGN, km: process.env.PRIS_KM, farlig: process.env.PRIS_FARLIG,
       vmin: process.env.VAREBIL_MIN, vtimer: process.env.VAREBIL_TIMER, vtime: process.env.VAREBIL_TIME, vkm: process.env.VAREBIL_KM }
   }).then(server => {

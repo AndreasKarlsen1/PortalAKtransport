@@ -16,7 +16,7 @@
   // Varebil: minstepris som dekker et antall timer, deretter pris per ekstra time.
   function regnVarebil(tur, satser) {
     const minste = Math.round(tall(satser.vmin));
-    const ekstra = Math.round(Math.max(0, tall(tur.timer) - tall(satser.vtimer)) * tall(satser.vtime));
+    const ekstra = Math.round(Math.max(0, tall(tur.timer) + tall(tur.venting) - tall(satser.vtimer)) * tall(satser.vtime));
     const bil = Math.round(tall(tur.km) * tall(satser.vkm));
     const bom = Math.round(tall(tur.bom));
     const tillegg = Math.round(tall(tur.tillegg));
@@ -39,4 +39,40 @@
   skjema.addEventListener('input', vis);
   skjema.addEventListener('submit', e => e.preventDefault());
   vis();
+
+  // Henter km, tid, bom og ferge når stedene er fylt ut.
+  const rute = document.getElementById('rute');
+  if (!rute) return;
+  const felt = id => document.getElementById(id), status = felt('rutestatus'), liste = felt('punkter');
+  const naa = new Date();
+  felt('avreise').value = new Date(naa - naa.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  let sist = '';
+  async function hent() {
+    if (!felt('fra').value.trim() || !felt('til').value.trim()) return;
+    const sporring = new URLSearchParams({ fra: felt('fra').value, til: felt('til').value, retur: felt('retur').checked ? '1' : '0',
+      avreise: felt('avreise').value, drivstoff: felt('drivstoff').value, lengde: felt('lengde').value }).toString();
+    if (sporring === sist) return;
+    sist = sporring;
+    status.textContent = 'Henter rute, bom og ferge …';
+    liste.textContent = '';
+    let svar;
+    try {
+      const r = await fetch('/prising/rute', { method: 'POST', body: new URLSearchParams(sporring) });
+      svar = r.headers.get('content-type')?.includes('json') ? await r.json() : { feil: 'Du er logget ut. Last inn siden på nytt.' };
+    } catch { svar = { feil: 'Får ikke kontakt med portalen. Prøv igjen.' }; }
+    if (sporring !== sist) return; // noe nyere er skrevet inn
+    if (svar.feil) { sist = ''; status.textContent = svar.feil + ' Tallene under er ikke oppdatert.'; return; }
+    felt('km').value = svar.km;
+    felt('timer').value = Math.ceil(svar.minutter / 30) / 2;
+    felt('bom').value = svar.bom;
+    vis();
+    status.textContent = `${svar.fra} – ${svar.til}${svar.retur ? ', tur/retur' : ''}: ${svar.km} km, ${Math.floor(svar.minutter / 60)} t ${svar.minutter % 60} min, bom og ferge ${svar.bom.toLocaleString('nb-NO')} kr.`;
+    for (const p of svar.punkter) {
+      const li = document.createElement('li');
+      li.textContent = `${p.name}: ${p.price.toLocaleString('nb-NO')} kr`;
+      liste.append(li);
+    }
+  }
+  rute.addEventListener('change', hent);
+  felt('hent').addEventListener('click', hent);
 })();
