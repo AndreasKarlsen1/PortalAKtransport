@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 const { promisify } = require('node:util');
 const { DatabaseSync } = require('node:sqlite');
 const { createRoute } = require('./rute.js');
+const { createTolls } = require('./bom.js');
 
 const scrypt = promisify(crypto.scrypt);
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
@@ -75,6 +76,9 @@ td form{display:inline-block;margin:2px 4px 2px 0}.off{color:#b3261e;font-weight
 a.tile:hover{border-color:#2370cd}
 .tabs{display:flex;gap:8px}.tabs a{padding:8px 18px;border:1px solid #8a939e;border-radius:6px;background:#fff;color:#191919;text-decoration:none}.tabs a[aria-current]{background:#2370cd;border-color:#2370cd;color:#fff;font-weight:600}
 .check{display:flex;gap:8px;align-items:center}.check input{width:20px;height:20px}ul{margin:8px 0 0;padding-left:20px;font-size:14px}
+fieldset{margin:20px 0 6px;padding:4px 14px 14px;border:1px solid #dfe3e8;border-radius:8px;min-width:0}legend{font-weight:600;padding:0 6px}#bommer ul,#bommer ol{list-style:none;padding:0;margin:6px 0 0}
+#bomtreff button{display:flex;justify-content:space-between;gap:12px;width:100%;text-align:left;margin-top:4px;padding:8px 12px}#bomtreff small{display:block}#bomtreff span+span{white-space:nowrap}
+#bomvalgt li{padding:12px 0;border-bottom:1px solid #eceff2;font-size:15px}.bomnavn{display:flex;justify-content:space-between;gap:12px;align-items:start;font-weight:600}#bomvalgt strong{display:block;margin-top:8px}#bomvalgt p{font-size:14px}
 .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:20px;align-items:start}
 dl{display:grid;grid-template-columns:1fr auto;margin:8px 0 0}dt,dd{margin:0;padding:8px 0;border-bottom:1px solid #eceff2}dd{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .big{font-weight:600;font-size:20px;padding:14px 0}
@@ -115,6 +119,12 @@ const ROUTE_FIELDS = `<div id="rute"><label for="fra">Fra</label><input id="fra"
 <label for="lengde">Bilens lengde</label><select id="lengde"><option value="kort">Under 6 meter</option><option value="lang">6–8 meter</option></select>
 <label for="drivstoff">Drivstoff</label><select id="drivstoff"><option value="diesel">Diesel</option><option value="bensin">Bensin</option><option value="el">Elbil</option></select>
 <button type="button" id="hent" class="go">Hent bom og ferge</button><p class="hint" id="rutestatus" role="status"></p><ul id="punkter"></ul></div>`;
+const TOLL_FIELDS = `<fieldset id="bommer"><legend>Bommer på turen</legend>
+<label for="bomsok">Søk etter bom</label><input id="bomsok" type="search" maxlength="100" placeholder="Sted, vei eller navn" disabled>
+<ul id="bomtreff"></ul><ol id="bomvalgt"></ol>
+<label class="check"><input id="autopass" type="checkbox" checked> AutoPASS-avtale (20 % rabatt)</label>
+<p class="hint" id="bomstatus" role="status"></p>
+<p class="hint muted">Legg til bommene i den rekkefølgen du kjører. Prisene gjelder bil under 3,5 tonn, ikke elbil. Timesregelen regnes som om du passerer bommene i samme område innen en time. Kilde: Statens vegvesen (NVDB). Kontroller summen på store oppdrag.</p></fieldset>`;
 const PRICE_VIEW = {
   lastebil: r => ({
     fields: field('dogn', 'Antall døgn', 1, 0.5) + field('km', 'Kilometer', 0) + field('bom', 'Bom og ferge, kr', 0) + field('avsendere', 'Farlig gods, antall avsendere', 0, 1),
@@ -122,12 +132,13 @@ const PRICE_VIEW = {
       + line(`Farlig gods (${nok(r.farlig)} kr per avsender)`, 'farlig') + line(`Fortjeneste (${nok(r.fortjeneste)} %)`, 'fortjeneste') + totals
   }),
   varebil: (r, auto) => ({
-    fields: '<p class="muted">Utfylt med Sandnes–Mongstad tur/retur som eksempel. Skriv inn din egen tur.</p>' + (auto ? ROUTE_FIELDS
-      : '<p class="hint">Automatisk henting av bom og ferge er ikke slått på ennå. <a href="https://bompengekalkulator.no" target="_blank" rel="noopener noreferrer">Finn km, tid, bom og ferge</a> (åpnes i ny fane)</p>')
-      + field('timer', 'Kjøretid totalt, timer', 11.5, 0.5) + field('venting', 'Lasting, lossing og venting, timer', 0.5, 0.5) + field('km', 'Kilometer totalt', 572) + field('bom', 'Bom og ferge, kr', 903)
+    fields: '<p class="muted">Utfylt med Sandnes–Mongstad tur/retur som eksempel. Skriv inn din egen tur.</p>' + (auto ? ROUTE_FIELDS : '')
+      + field('timer', 'Kjøretid totalt, timer', 11.5, 0.5) + field('venting', 'Lasting, lossing og venting, timer', 0.5, 0.5) + field('km', 'Kilometer totalt', 572) + TOLL_FIELDS + field('bom', 'Bom, kr (fylles ut når du velger bommer)', 251)
+      + field('ferge', 'Ferge, kr (med bompenger som betales på fergen)', 652)
+      + '<p class="hint"><a href="https://bompengekalkulator.no" target="_blank" rel="noopener noreferrer">Finn km, tid og fergepris</a> (åpnes i ny fane)</p>'
       + field('tillegg', 'Andre tillegg, kr (overtid, overnatting)', 0),
     lines: line(`Minstepris (${nok(r.vtimer)} timer)`, 'minste') + line(`Timer utover ${nok(r.vtimer)} (${nok(r.vtime)} kr per time)`, 'ekstra') + line(`Bil (${nok(r.vkm)} kr per km)`, 'bil')
-      + line('Bom og ferge', 'bom') + line('Andre tillegg', 'tillegg') + totals + line('Eks. mva. per km', 'perKm')
+      + line('Bom', 'bom') + line('Ferge', 'ferge') + line('Andre tillegg', 'tillegg') + totals + line('Eks. mva. per km', 'perKm')
   })
 };
 const pricePage = (u, r, type, auto, error = '', ok = '') => {
@@ -200,6 +211,12 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
       if (!e.visible) throw e;
       return json(e.status, { feil: e.message });
     }
+  }
+
+  const tolls = createTolls({ fetchImpl, now });
+  async function sendTolls(res) {
+    const r = await tolls();
+    send(res, r ? 200 : 503, JSON.stringify(r || { feil: 'Får ikke hentet bompriser fra Statens vegvesen nå. Fyll inn bom selv, eller prøv igjen om litt.' }), 'application/json; charset=utf-8');
   }
 
   // Lagrede satser gjelder foran startsatsene fra Railway.
@@ -390,6 +407,7 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     }
     if (url === '/pris.js' && !post) return send(res, 200, priceJs, 'text/javascript; charset=utf-8');
     if (url === '/prising/rute' && post) return route(req, res);
+    if (url === '/prising/bommer' && !post) return sendTolls(res);
     if (url === '/prising' || url === '/prising/varebil') {
       const type = url === '/prising' ? 'lastebil' : 'varebil';
       res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");

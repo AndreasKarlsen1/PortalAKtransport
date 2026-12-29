@@ -4,18 +4,28 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), http = require('node:http');
 const { createApp } = require('./server.js');
-const { regnPris, regnVarebil } = require('./pris.js');
+const { regnPris, regnVarebil, regnBom } = require('./pris.js');
 
 const ADMIN = 'sjef@eksempel.no', PW = 'bare-for-testing-1';
 const programFile = [path.join(__dirname, 'program.html'), path.join(__dirname, '..', 'DDD-analyse.html')].find(fs.existsSync);
 let dir, server, port, clock = Date.now(), ipNo = 0;
 // Etterligner API-et slik det er beskrevet på developer.dib.no.
 let apiKall = [], apiStatus = 200;
+const bomobjekt = (id, navn, pris, x = {}) => ({ id, egenskaper: Object.entries({ Bomstasjonstype: 'AutoPASS bomstasjon', 'Navn bomstasjon': navn, 'Navn bompengeanlegg': 'Byen', 'Takst liten bil': pris, Innkrevningsretning: 'Begge retninger', ...x }).map(([n, verdi]) => ({ navn: n, verdi })) });
+const TIME = { Timesregel: 'Første passering gjelder', 'Timesregel, passeringsgruppe': 7 };
+const bomdata = [
+  bomobjekt(1, 'E1_Nord', 40, { ...TIME, 'Rushtidstakst liten bil': 60, 'Rushtid morgen, fra': '06:30', 'Rushtid morgen, til': '08:59' }),
+  bomobjekt(2, 'Sør', 20, { ...TIME, Innkrevningsretning: 'Med metrering' }),
+  bomobjekt(3, 'E1 Nord', 30, TIME),
+  bomobjekt(4, 'Fjellveien', 50, { Bomstasjonstype: 'Bomstasjon for lokal/privat veg', Timesregel: 'Ikke timesregel', 'Timesregel, passeringsgruppe': 7 }),
+  bomobjekt(5, 'Kaien', 99, { Bomstasjonstype: 'Ferjeinnkrevingspunkt' }), bomobjekt(6, 'Uten pris'), bomobjekt(7, 'Null', 0), { id: 8 }
+];
 const rutesvar = (km, tid, pris, navn) => [{ Name: 'E39', DistanseNice: km, TidNice: tid, Kostnad: pris * 2, Rabattert: pris, AvgiftsPunkter: [{ Navn: navn, Avgifter: [{ Feetype: 'bompenger', Pris: pris * 2, PrisRabbattert: pris }] }] }];
 async function falskApi(url, o) {
   apiKall.push({ url, ...o });
   const svar = data => new Response(JSON.stringify(data), { status: apiStatus });
   if (apiStatus !== 200) return svar({});
+  if (url.includes('/vegobjekter/45')) return svar(url.includes('start=') ? { objekter: bomdata.slice(3), metadata: { neste: { start: 'side2' } } } : { objekter: bomdata.slice(0, 3), metadata: { neste: { start: 'side2' } } });
   if (url.includes('/GetGooglePlaces/')) return svar(url.includes('Ukjent') ? [] : [{ Name: decodeURIComponent(url.split('/').at(-2)) + ', Norge', Id: 'x', Latitude: '58.8', Longitude: '5.7' }]);
   return svar({ Tur: rutesvar('286 km', '5 timer 43 min', 451.6, 'Ferje <b>A</b>'), Retur: JSON.parse(o.body).Retur === '1' ? rutesvar('286 km', '5 timer 44 min', 451.6, 'Bom B') : [] });
 }
@@ -84,7 +94,7 @@ test('starter ikke uten eierens e-postadresse', async () => {
 });
 
 test('uten innlogging vises ikke programmet', async () => {
-  for (const url of ['/', '/ddd', '/prising', '/prising/varebil', '/pris.js','/konto', '/brukere', '/index.html', '/program.html', '/server.js', '/brukere.db', '/../server.js']) {
+  for (const url of ['/', '/ddd', '/prising', '/prising/varebil', '/prising/bommer', '/pris.js','/konto', '/brukere', '/index.html', '/program.html', '/server.js', '/brukere.db', '/../server.js']) {
     const r = await call('GET', url);
     assert.equal(r.status, 303, url); assert.equal(r.to, '/logg-inn'); assert.equal(r.text, '');
   }
@@ -186,11 +196,43 @@ test('prisen regnes riktig', () => {
 
 test('varebilprisen regnes riktig', () => {
   const satser = { vmin: 900, vtimer: 3, vtime: 200, vkm: 5 };
-  assert.deepEqual(regnVarebil({ timer: '5.5', km: '100', bom: '50.4', tillegg: '100' }, satser),
-    { minste: 900, ekstra: 500, bil: 500, bom: 50, tillegg: 100, pris: 2050, mva: 513, medMva: 2563, perKm: 20.5 });
+  assert.deepEqual(regnVarebil({ timer: '5.5', km: '100', bom: '50.4', ferge: '80', tillegg: '100' }, satser),
+    { minste: 900, ekstra: 500, bil: 500, bom: 50, ferge: 80, tillegg: 100, pris: 2130, mva: 533, medMva: 2663, perKm: 21.3 });
   assert.equal(regnVarebil({ timer: 3, venting: 1.5, km: 0 }, satser).ekstra, 300, 'venting teller som tid');
   const kort = regnVarebil({ timer: 1, km: 0 }, satser);
   assert.equal(kort.pris, 900, 'minsteprisen gjelder også korte turer'); assert.equal(kort.ekstra, 0); assert.equal(kort.perKm, null);
+});
+
+test('bompriser: rabatt, rushtid og timesregel', () => {
+  const nord = { pris: 40, rush: 60, gruppe: '7', rabatt: true }, sor = { pris: 20, rush: null, gruppe: '7', rabatt: true }, fjell = { pris: 50, rush: null, gruppe: null, rabatt: false };
+  const v = (bom, tur, retur = '') => ({ bom, tur, retur });
+  assert.deepEqual(regnBom([v(nord, 'vanlig', 'rush')], true), { linjer: [{ tur: 32, retur: 48 }], sum: 80 });
+  assert.equal(regnBom([v(nord, 'vanlig', 'rush')], false).sum, 100);
+  assert.deepEqual(regnBom([v(nord, 'vanlig', 'vanlig'), v(sor, 'vanlig', 'vanlig')], true).linjer, [{ tur: 32, retur: 0 }, { tur: 0, retur: 16 }], 'første bom betales, og rekkefølgen snus på hjemveien');
+  assert.equal(regnBom([v(fjell, 'vanlig', 'vanlig'), v(fjell, 'vanlig')], true).sum, 150, 'privat vei uten rabatt og timesregel');
+  assert.equal(regnBom([v(sor, 'rush')], true).sum, 16, 'uten rushtidspris brukes vanlig pris');
+  assert.deepEqual(regnBom([], true), { linjer: [], sum: 0 });
+});
+
+test('bomlisten hentes fra vegdatabanken én gang i døgnet', async () => {
+  const cookie = async () => (await login(ADMIN, PW)).cookie, hent = async () => call('GET', '/prising/bommer', { cookie: await cookie() });
+  apiKall = []; apiStatus = 500;
+  let r = await hent();
+  assert.equal(r.status, 503); assert.match(JSON.parse(r.text).feil, /Fyll inn bom selv/);
+  apiStatus = 200; assert.equal((await hent()).status, 503, 'venter litt før nytt forsøk'); assert.equal(apiKall.length, 1);
+  clock += 61_000; apiKall = [];
+  const svar = await Promise.all([hent(), hent()]);
+  assert.equal(apiKall.length, 2, 'to sider, hentet én gang selv om to spør samtidig');
+  assert.ok(apiKall.every(k => !k.headers['Ocp-Apim-Subscription-Key']));
+  const { bommer } = JSON.parse(svar[0].text), nord = bommer.find(b => b.navn === 'E1 Nord'), sor = bommer.find(b => b.navn === 'Sør');
+  assert.deepEqual(bommer.map(b => b.navn), ['E1 Nord', 'Fjellveien', 'Sør']);
+  assert.equal(nord.pris, 40); assert.equal(nord.rush, 60); assert.equal(nord.rushtid, '06:30–08:59'); assert.equal(nord.gruppe, '7'); assert.ok(nord.flerePriser); assert.ok(!nord.enveis);
+  assert.ok(sor.enveis); assert.ok(sor.rushMangler);
+  assert.equal(bommer[1].gruppe, null); assert.equal(bommer[1].rabatt, false);
+  clock += 25 * 3600_000; apiStatus = 500; const feil = await hent(); apiStatus = 200;
+  assert.equal(feil.status, 200, 'forrige liste brukes når Vegvesenet svikter'); assert.equal(JSON.parse(feil.text).bommer.length, 3);
+  assert.match((await call('GET', '/prising/varebil', { cookie: await cookie() })).text, /id="bomsok"/);
+  assert.doesNotMatch((await call('GET', '/prising', { cookie: await cookie() })).text, /id="bomsok"/);
 });
 
 test('bestemmelsessted gir km, tid, bom og ferge', async () => {
