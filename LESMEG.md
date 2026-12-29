@@ -36,3 +36,11 @@ Art. 12 (uforutsette forhold), 12-dagersregelen, utsatt døgnhvil for turbuss, a
 
 ## Endre programmet
 Kildekoden ligger i `kilde/`. Lim innholdet i `kilde/bygg.txt` inn i PowerShell fra denne mappen for å bygge på nytt. Testene ligger i `kilde/DDD-tester.html`.
+
+## Nettportalen
+
+`server/server.js` er innloggingen foran programmet. Den bruker bare det som følger med Node, og lagrer brukere og økter i én SQLite-fil. DDD-filer sendes aldri til serveren.
+
+Railway trenger et volum (brukerlisten ligger der) og variabelen `ADMIN_EPOST`. Første gang åpnes `/oppstart`. Den godtar bare denne adressen sammen med engangskoden som står i Railway-loggen, og stenges når passordet er satt.
+
+Testene i `server/test.js` kjøres hver gang Docker-bildet bygges. Feiler de, blir ikke versjonen lagt ut.

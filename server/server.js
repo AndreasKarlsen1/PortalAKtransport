@@ -1,0 +1,350 @@
+'use strict';
+// Innlogging foran DDD-analysen. Bruker bare det som følger med Node.
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { promisify } = require('node:util');
+const { DatabaseSync } = require('node:sqlite');
+
+const scrypt = promisify(crypto.scrypt);
+const MINUTE = 60_000, HOUR = 60 * MINUTE;
+const IDLE = 8 * HOUR;             // logges ut etter 8 timer uten aktivitet
+const MAX_AGE = 7 * 24 * HOUR;     // og uansett etter 7 døgn
+const LOCK = 15 * MINUTE;
+const MAX_PER_EMAIL = 5, MAX_PER_IP = 30;
+const MIN_PASSWORD = 12, MAX_PASSWORD = 200;
+const COOKIE = '__Host-sesjon';
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const sha = s => crypto.createHash('sha256').update(s).digest('hex');
+const normEmail = s => String(s || '').trim().toLowerCase();
+const validEmail = s => s.length <= 200 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);
+
+const COST = { N: 2 ** 15, r: 8, p: 3, maxmem: 64 * 1024 * 1024 };
+async function hashPassword(password) {
+  const salt = crypto.randomBytes(16);
+  return salt.toString('hex') + ':' + (await scrypt(password.normalize('NFKC'), salt, 32, COST)).toString('hex');
+}
+async function checkPassword(password, stored) {
+  const [salt, key] = stored.split(':');
+  const got = await scrypt(password.normalize('NFKC'), Buffer.from(salt, 'hex'), 32, COST);
+  return crypto.timingSafeEqual(got, Buffer.from(key, 'hex'));
+}
+const passwordError = p =>
+  p.length < MIN_PASSWORD ? `Passordet må ha minst ${MIN_PASSWORD} tegn.` :
+  p.length > MAX_PASSWORD ? `Passordet kan ha høyst ${MAX_PASSWORD} tegn.` : '';
+
+// Teller feil forsøk per nøkkel i et tidsvindu.
+function limiter(max, now) {
+  const seen = new Map();
+  const live = k => { const e = seen.get(k); if (e && e.until <= now()) { seen.delete(k); return; } return e; };
+  return {
+    blocked: k => (live(k)?.n || 0) >= max,
+    hit(k) {
+      if (seen.size > 5000) for (const key of [...seen.keys()]) live(key);
+      const e = live(k) || { n: 0 };
+      e.n++; e.until = now() + LOCK; seen.set(k, e);
+    },
+    clear: k => seen.delete(k)
+  };
+}
+
+const CSS = `
+*{box-sizing:border-box}body{margin:0;min-height:100vh;font:16px/1.5 system-ui,"Segoe UI",sans-serif;color:#191919;background:#f4f6f9}
+h1{font-size:24px;margin:0}h2{font-size:18px;margin:0 0 4px}p{margin:0}a{color:#1c5fb0}
+:focus-visible{outline:3px solid #338ced;outline-offset:2px}
+.center{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:32px 16px}
+.card{width:100%;max-width:380px;background:#fff;border:1px solid #dfe3e8;border-radius:10px;padding:32px 28px}
+.muted{color:#5a6470}label{display:block;font-size:14px;margin:14px 0 4px}
+input,select{font:inherit;width:100%;height:44px;padding:0 12px;border:1px solid #8a939e;border-radius:6px;background:#fff;color:#191919}
+button{font:inherit;cursor:pointer;border:1px solid #8a939e;background:#fff;color:#191919;border-radius:6px;padding:5px 12px;font-size:14px}
+button.go{width:100%;height:46px;margin-top:20px;border:0;background:#2370cd;color:#fff;font-weight:600;font-size:16px}
+.hint{font-size:14px;margin-top:18px}.err,.ok{font-size:14px;margin-top:14px;padding:10px 12px;border-radius:6px}
+.err{background:#fdecea;color:#8c1d18}.ok{background:#e6f4ea;color:#17512b}
+.top{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;background:#fff;border-bottom:1px solid #dfe3e8;padding:10px 20px}
+.top strong{margin-right:auto}.top form{margin:0}
+.page{max-width:960px;margin:0 auto;padding:28px 20px;display:grid;gap:20px}.page .card{max-width:none;padding:22px}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:0 14px;align-items:end}
+.wrap{overflow-x:auto;background:#fff;border:1px solid #dfe3e8;border-radius:10px}table{width:100%;border-collapse:collapse;min-width:720px}
+th,td{text-align:left;padding:11px 14px;border-bottom:1px solid #eceff2;font-size:15px}th{font-size:13px;color:#5a6470}tr:last-child td{border:0}
+td form{display:inline-block;margin:2px 4px 2px 0}.off{color:#b3261e;font-weight:600}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px}
+.tile{display:block;min-height:190px;color:inherit;text-decoration:none}.tile svg{width:44px;height:44px;display:block;margin-bottom:10px}
+a.tile:hover{border-color:#2370cd}.later{background:none;border-style:dashed}
+code{font:600 18px/1.4 ui-monospace,Consolas,monospace;user-select:all}`;
+
+const html = (title, body) => `<!DOCTYPE html>
+<html lang="nb"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(title)} – AK Transport</title><link rel="stylesheet" href="/stil.css"></head><body>${body}</body></html>`;
+const note = (cls, text) => text ? `<p class="${cls}" role="${cls === 'err' ? 'alert' : 'status'}">${esc(text)}</p>` : '';
+const topBar = u => `<nav class="top"><strong>AK Transport</strong>${u.must_change ? '' : '<a href="/">Startside</a>'}${
+  u.role === 'admin' && !u.must_change ? '<a href="/brukere">Brukere</a>' : ''}<a href="/konto">Min konto</a><form method="post" action="/logg-ut"><button>Logg ut</button></form></nav>`;
+
+const loginPage = (email = '', error = '') => html('Logg inn', `<main class="center"><form class="card" method="post" action="/logg-inn">
+<h1>AK Transport</h1><p class="muted">Logg inn på portalen</p>${note('err', error)}
+<label for="epost">E-post</label><input id="epost" name="epost" type="email" autocomplete="username" required maxlength="200" value="${esc(email)}"${email ? '' : ' autofocus'}>
+<label for="passord">Passord</label><input id="passord" name="passord" type="password" autocomplete="current-password" required maxlength="${MAX_PASSWORD}"${email ? ' autofocus' : ''}>
+<button class="go">Logg inn</button><p class="hint muted">Glemt passord? Kontakt administrator.</p></form></main>`);
+
+const homePage = u => html('Startside', `${topBar(u)}<main class="page"><h1>Hva vil du gjøre?</h1><div class="tiles">
+<a class="card tile" href="/ddd"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M2 38h40" stroke="#8a939e" stroke-width="2"/><path d="M4 30h6v8H4zM30 24h4v14h-4z" fill="#8a939e"/><path d="M12 8h8v30h-8zM22 8h6v30h-6zM36 14h5v24h-5z" fill="#2370cd"/></svg><h2>DDD-filer</h2><p class="muted">Sjekk kjøre- og hviletid fra førerkort og fartsskriver.</p></a>
+<div class="card tile later"><svg viewBox="0 0 44 44" aria-hidden="true"><rect x="7" y="3" width="30" height="38" rx="4" fill="none" stroke="#8a939e" stroke-width="3"/><path d="M13 10h18v7H13zM13 23h4v4h-4zM20 23h4v4h-4zM27 23h4v4h-4zM13 31h4v4h-4zM20 31h4v4h-4zM27 31h4v4h-4z" fill="#8a939e"/></svg><h2>Prising</h2><p class="muted">Kommer senere.</p></div>
+</div></main>`);
+
+const accountPage =(u, error = '', ok = '') => html('Min konto', `${topBar(u)}<main class="page"><form class="card" method="post" action="/konto">
+<h1>${u.must_change ? 'Velg ditt eget passord' : 'Min konto'}</h1><p class="muted">${esc(u.name)}, ${esc(u.email)}</p>
+${u.must_change ? '<p class="hint">Du er logget inn med et midlertidig passord. Velg et nytt før du går videre.</p>' : ''}${note('err', error)}${note('ok', ok)}
+<label for="n">Passordet du har nå</label><input id="n" name="naa" type="password" autocomplete="current-password" required maxlength="${MAX_PASSWORD}">
+<label for="ny">Nytt passord (minst ${MIN_PASSWORD} tegn)</label><input id="ny" name="ny" type="password" autocomplete="new-password" required minlength="${MIN_PASSWORD}" maxlength="${MAX_PASSWORD}">
+<label for="ny2">Gjenta nytt passord</label><input id="ny2" name="ny2" type="password" autocomplete="new-password" required maxlength="${MAX_PASSWORD}">
+<button class="go">Lagre nytt passord</button></form></main>`);
+
+const time = new Intl.DateTimeFormat('nb-NO', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Europe/Oslo' });
+function usersPage(me, users, { error = '', ok = '', temp = null, name = '', email = '' } = {}) {
+  const act = (u, what, label) => `<form method="post" action="/brukere/${what}"><input type="hidden" name="id" value="${u.id}"><button aria-label="${esc(label + ': ' + u.name)}">${label}</button></form>`;
+  const rows = users.map(u => `<tr><td>${esc(u.name)}<br><span class="muted">${esc(u.email)}</span></td><td>${u.role === 'admin' ? 'Administrator' : 'Bruker'}</td>
+<td>${u.last_login ? esc(time.format(u.last_login)) : 'Aldri'}</td><td${u.blocked ? ' class="off">Sperret' : '>Aktiv'}</td><td>${u.id === me.id ? '<span class="muted">Deg</span>' :
+    act(u, 'sperr', u.blocked ? 'Åpne' : 'Sperr') + act(u, 'passord', 'Nytt passord') + act(u, 'rolle', u.role === 'admin' ? 'Gjør til bruker' : 'Gjør til administrator')}</td></tr>`).join('');
+  return html('Brukere', `${topBar(me)}<main class="page"><h1>Brukere</h1>${note('err', error)}${note('ok', ok)}
+${temp ? `<div class="card" role="status"><h2>Midlertidig passord for ${esc(temp.name)}</h2><p><code>${esc(temp.password)}</code></p><p class="hint">Vises bare nå. Gi det til personen, som må velge sitt eget passord ved første innlogging.</p></div>` : ''}
+<div class="wrap"><table><thead><tr><th>Navn</th><th>Rolle</th><th>Sist innlogget</th><th>Tilgang</th><th>Endre</th></tr></thead><tbody>${rows}</tbody></table></div>
+<form class="card" method="post" action="/brukere/ny" autocomplete="off"><h2>Ny bruker</h2><div class="row">
+<div><label for="navn">Navn</label><input id="navn" name="navn" required maxlength="100" value="${esc(name)}"></div>
+<div><label for="e">E-post</label><input id="e" name="epost" type="email" required maxlength="200" value="${esc(email)}"></div>
+<div><label for="r">Rolle</label><select id="r" name="rolle"><option value="user">Bruker</option><option value="admin">Administrator</option></select></div>
+</div><button class="go">Opprett bruker</button></form></main>`);
+}
+
+const setupPage = ({ error = '', name = '', email = '' } = {}) => html('Første gang', `<main class="center"><form class="card" method="post" action="/oppstart">
+<h1>AK Transport</h1><p class="muted">Første gang: lag din egen administratorkonto</p>${note('err', error)}
+<label for="kode">Engangskode (står i loggen i Railway)</label><input id="kode" name="kode" autocomplete="off" required maxlength="100">
+<label for="navn">Navn</label><input id="navn" name="navn" autocomplete="name" required maxlength="100" value="${esc(name)}">
+<label for="epost">E-post</label><input id="epost" name="epost" type="email" autocomplete="username" required maxlength="200" value="${esc(email)}">
+<label for="ny">Velg passord (minst ${MIN_PASSWORD} tegn)</label><input id="ny" name="ny" type="password" autocomplete="new-password" required minlength="${MIN_PASSWORD}" maxlength="${MAX_PASSWORD}">
+<label for="ny2">Gjenta passordet</label><input id="ny2" name="ny2" type="password" autocomplete="new-password" required maxlength="${MAX_PASSWORD}">
+<button class="go">Lagre og logg inn</button></form></main>`);
+
+async function createApp({ dbFile, programFile, adminEmail, now = Date.now }) {
+  const owner = normEmail(adminEmail);
+  if (!validEmail(owner)) throw new Error('ADMIN_EPOST mangler eller er ugyldig.');
+  const db = new DatabaseSync(dbFile);
+  db.exec(`PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;
+    CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE, password TEXT NOT NULL,
+      role TEXT NOT NULL CHECK (role IN ('admin','user')), blocked INTEGER NOT NULL DEFAULT 0, must_change INTEGER NOT NULL DEFAULT 0, last_login INTEGER);
+    CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created INTEGER NOT NULL, seen INTEGER NOT NULL);`);
+  const get = (sql, ...a) => db.prepare(sql).get(...a);
+  const all = (sql, ...a) => db.prepare(sql).all(...a);
+  const run = (sql, ...a) => db.prepare(sql).run(...a);
+
+  // Førstegangssiden finnes bare så lenge databasen er tom, og krever koden fra loggen.
+  let setupCode = get('SELECT 1 AS x FROM users LIMIT 1') ? '' : crypto.randomBytes(12).toString('hex').match(/.{6}/g).join('-');
+
+  const css = CSS.trim();
+  const program = fs.readFileSync(programFile, 'utf8');
+  if (!program.includes('<body>')) throw new Error('Fant ikke <body> i programmet.');
+  const bar = u => `<nav class="no-print" style="display:flex;flex-wrap:wrap;gap:4px 18px;padding:8px 20px;font-size:14px;background:#fff;color:#191919;border-bottom:1px solid #dfe3e8"><strong style="margin-right:auto">AK Transport</strong><a style="color:#1c5fb0" href="/">Startside</a>${
+    u.role === 'admin' ? '<a style="color:#1c5fb0" href="/brukere">Brukere</a>' : ''}<a style="color:#1c5fb0" href="/konto">Min konto og logg ut</a></nav>`;
+
+  const perEmail = limiter(MAX_PER_EMAIL, now), perIp = limiter(MAX_PER_IP, now);
+  const dummy = await hashPassword(crypto.randomBytes(16).toString('hex'));
+  const tempPassword = () => crypto.randomBytes(12).toString('hex').match(/.{6}/g).join('-');
+
+  const cookieToken = req => (req.headers.cookie || '').split(';').map(c => c.trim()).find(c => c.startsWith(COOKIE + '='))?.slice(COOKIE.length + 1) || '';
+  function session(req) {
+    const raw = cookieToken(req);
+    if (!raw) return null;
+    const token = sha(raw), t = now();
+    const s = get('SELECT s.created, s.seen, u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?', token);
+    if (!s) return null;
+    if (s.blocked || t - s.seen > IDLE || t - s.created > MAX_AGE) { run('DELETE FROM sessions WHERE token = ?', token); return null; }
+    if (t - s.seen > MINUTE) run('UPDATE sessions SET seen = ? WHERE token = ?', t, token);
+    return { ...s, token };
+  }
+  function startSession(res, userId) {
+    const raw = crypto.randomBytes(32).toString('base64url'), t = now();
+    run('DELETE FROM sessions WHERE seen < ? OR created < ?', t - IDLE, t - MAX_AGE);
+    run('INSERT INTO sessions (token, user_id, created, seen) VALUES (?, ?, ?, ?)', sha(raw), userId, t, t);
+    res.setHeader('Set-Cookie', `${COOKIE}=${raw}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${MAX_AGE / 1000}`);
+  }
+
+  const send = (res, status, body, type = 'text/html; charset=utf-8') => { res.statusCode = status; res.setHeader('Content-Type', type); res.end(body); };
+  const go = (res, to) => { res.statusCode = 303; res.setHeader('Location', to); res.end(); };
+
+  function readForm(req) {
+    return new Promise((resolve, reject) => {
+      let size = 0; const parts = [];
+      req.on('data', d => { size += d.length; if (size <= 10_000) parts.push(d); });
+      req.on('end', () => size > 10_000 ? reject(Object.assign(new Error('For stort skjema'), { status: 413 })) : resolve(new URLSearchParams(Buffer.concat(parts).toString('utf8'))));
+      req.on('error', reject);
+    });
+  }
+  // Skjemaer godtas bare fra våre egne sider.
+  function sameSite(req) {
+    const site = req.headers['sec-fetch-site'];
+    if (site) return site === 'same-origin';
+    try { return new URL(req.headers.origin).host === req.headers.host; } catch { return false; }
+  }
+
+  async function setup(req, res) {
+    const f = await readForm(req), ip = req.headers['x-real-ip'] || req.socket.remoteAddress;
+    const name = (f.get('navn') || '').trim().slice(0, 100), email = normEmail(f.get('epost')), password = f.get('ny') || '';
+    const fail = (status, error) => send(res, status, setupPage({ error, name, email }));
+    if (perIp.blocked(ip)) return fail(429, 'For mange forsøk. Vent 15 minutter og prøv igjen.');
+    perIp.hit(ip);
+    // Bare eierens adresse (ADMIN_EPOST) kan brukes. Meldingen røper ikke hva som var feil.
+    if (!setupCode || sha((f.get('kode') || '').trim()) !== sha(setupCode) || email !== owner) return fail(401, 'Engangskoden eller e-postadressen stemmer ikke.');
+    if (!name) return fail(400, 'Fyll inn navn.');
+    if (password !== (f.get('ny2') || '')) return fail(400, 'De to passordene er ikke like.');
+    if (passwordError(password)) return fail(400, passwordError(password));
+    const hashed = await hashPassword(password);
+    // Lagres bare hvis ingen andre rakk å opprette en konto imens.
+    const r = run("INSERT INTO users (name, email, password, role, last_login) SELECT ?, ?, ?, 'admin', ? WHERE NOT EXISTS (SELECT 1 FROM users)", name, email, hashed, now());
+    if (!r.changes) return go(res, '/logg-inn');
+    setupCode = '';
+    perIp.clear(ip);
+    startSession(res, Number(r.lastInsertRowid));
+    go(res, '/');
+  }
+
+  async function login(req, res) {
+    const f = await readForm(req), email = normEmail(f.get('epost')).slice(0, 200), password = f.get('passord') || '';
+    const ip = req.headers['x-real-ip'] || req.socket.remoteAddress;
+    if (perEmail.blocked(email) || perIp.blocked(ip)) return send(res, 429, loginPage(email, 'For mange forsøk. Vent 15 minutter og prøv igjen.'));
+    perEmail.hit(email); perIp.hit(ip); // telles før sjekken, så samtidige forsøk ikke slipper forbi
+    const u = get('SELECT * FROM users WHERE email = ?', email);
+    const right = password.length <= MAX_PASSWORD && await checkPassword(password, u ? u.password : dummy);
+    // Les på nytt: brukeren kan ha blitt sperret mens passordet ble sjekket.
+    const fresh = u && get('SELECT * FROM users WHERE id = ?', u.id);
+    if (!right || !fresh || fresh.blocked || fresh.password !== u.password) return send(res, 401, loginPage(email, 'Feil e-post eller passord.'));
+    perEmail.clear(email); perIp.clear(ip);
+    run('UPDATE users SET last_login = ? WHERE id = ?', now(), u.id);
+    startSession(res, u.id);
+    go(res, fresh.must_change ? '/konto' : '/');
+  }
+
+  async function changePassword(req, res, me) {
+    const f = await readForm(req), old = f.get('naa') || '', next = f.get('ny') || '';
+    const fail = (status, text) => send(res, status, accountPage(me, text));
+    if (next !== (f.get('ny2') || '')) return fail(400, 'De to nye passordene er ikke like.');
+    if (passwordError(next)) return fail(400, passwordError(next));
+    if (next === old) return fail(400, 'Det nye passordet må være et annet enn det gamle.');
+    if (perEmail.blocked(me.email)) return fail(429, 'For mange forsøk. Vent 15 minutter og prøv igjen.');
+    perEmail.hit(me.email);
+    if (old.length > MAX_PASSWORD || !await checkPassword(old, me.password)) return fail(401, 'Passordet du har nå, stemmer ikke.');
+    const hashed = await hashPassword(next);
+    // Gjelder bare hvis kontoen er uendret siden vi sjekket den.
+    if (!run('UPDATE users SET password = ?, must_change = 0 WHERE id = ? AND password = ? AND blocked = 0', hashed, me.id, me.password).changes) return go(res, '/');
+    perEmail.clear(me.email);
+    run('DELETE FROM sessions WHERE user_id = ?', me.id);
+    startSession(res, me.id);
+    send(res, 200, accountPage({ ...me, must_change: 0 }, '', 'Passordet er byttet. Andre enheter er logget ut.'));
+  }
+
+  const listUsers = () => all('SELECT * FROM users ORDER BY name COLLATE NOCASE, id');
+  async function changeUsers(req, res, me, what) {
+    const f = await readForm(req);
+    const show = (status, extra) => send(res, status, usersPage(me, listUsers(), extra));
+    const temp = what === 'ny' || what === 'passord' ? tempPassword() : '';
+    const hashed = temp && await hashPassword(temp);
+    // Hashing tar litt tid. Sjekk at administratoren fortsatt har tilgang.
+    const still = session(req);
+    if (!still || still.role !== 'admin') return go(res, '/');
+
+    if (what === 'ny') {
+      const name = (f.get('navn') || '').trim().slice(0, 100), email = normEmail(f.get('epost')), role = f.get('rolle') === 'admin' ? 'admin' : 'user';
+      if (!name || !validEmail(email)) return show(400, { error: 'Fyll inn navn og en gyldig e-postadresse.', name, email });
+      if (get('SELECT 1 AS x FROM users WHERE email = ?', email)) return show(409, { error: 'Det finnes allerede en bruker med den e-postadressen.', name, email });
+      run('INSERT INTO users (name, email, password, role, must_change) VALUES (?, ?, ?, ?, 1)', name, email, hashed, role);
+      return show(200, { ok: `${name} er opprettet.`, temp: { name, password: temp } });
+    }
+    const u = get('SELECT * FROM users WHERE id = ?', Number(f.get('id')) || 0);
+    if (!u) return show(404, { error: 'Fant ikke brukeren.' });
+    if (u.id === me.id) return show(400, { error: 'Du kan ikke endre din egen tilgang her.' }); // slik er det alltid minst én administrator
+    if (what === 'sperr') {
+      run('UPDATE users SET blocked = ? WHERE id = ?', u.blocked ? 0 : 1, u.id);
+      run('DELETE FROM sessions WHERE user_id = ?', u.id);
+      return show(200, { ok: u.blocked ? `${u.name} har tilgang igjen.` : `${u.name} er sperret og logget ut.` });
+    }
+    if (what === 'rolle') {
+      run('UPDATE users SET role = ? WHERE id = ?', u.role === 'admin' ? 'user' : 'admin', u.id);
+      return show(200, { ok: `${u.name} er nå ${u.role === 'admin' ? 'vanlig bruker' : 'administrator'}.` });
+    }
+    run('UPDATE users SET password = ?, must_change = 1 WHERE id = ?', hashed, u.id);
+    run('DELETE FROM sessions WHERE user_id = ?', u.id);
+    perEmail.clear(u.email);
+    return show(200, { temp: { name: u.name, password: temp } });
+  }
+
+  async function handle(req, res) {
+    const url = req.url.split('?')[0], post = req.method === 'POST';
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+    if (!['GET', 'HEAD', 'POST'].includes(req.method)) return send(res, 405, 'Ikke tillatt', 'text/plain; charset=utf-8');
+    if (url === '/helse') return send(res, 200, 'ok', 'text/plain');
+    if (url === '/stil.css') return send(res, 200, css, 'text/css; charset=utf-8');
+    if (post && !sameSite(req)) return send(res, 403, 'Forespørselen kom ikke fra portalen.', 'text/plain; charset=utf-8');
+
+    if (setupCode) {
+      if (url !== '/oppstart') return go(res, '/oppstart');
+      return post ? setup(req, res) : send(res, 200, setupPage());
+    }
+    const me = session(req);
+    if (url === '/logg-inn') {
+      if (post) return login(req, res);
+      return me ? go(res, '/') : send(res, 200, loginPage());
+    }
+    if (!me) return go(res, '/logg-inn');
+    if (url === '/logg-ut' && post) {
+      run('DELETE FROM sessions WHERE token = ?', me.token);
+      res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`);
+      return go(res, '/logg-inn');
+    }
+    if (url === '/konto') return post ? changePassword(req, res, me) : send(res, 200, accountPage(me));
+    if (me.must_change) return go(res, '/konto');
+    if (url === '/' && !post) return send(res, 200, homePage(me));
+    if (url === '/ddd' && !post) {
+      res.setHeader('Content-Security-Policy', "frame-ancestors 'none'"); // programmet har sin egen, strengere regel i siden
+      return send(res, 200, program.replace('<body>', () => '<body>' + bar(me)));
+    }
+    if (url === '/brukere' || url.startsWith('/brukere/')) {
+      if (me.role !== 'admin') return send(res, 403, html('Ingen tilgang', `${topBar(me)}<main class="page"><h1>Bare administrator har tilgang hit</h1></main>`));
+      if (url === '/brukere' && !post) return send(res, 200, usersPage(me, listUsers()));
+      const what = url.slice('/brukere/'.length);
+      if (post && ['ny', 'sperr', 'passord', 'rolle'].includes(what)) return changeUsers(req, res, me, what);
+      if (!post) return go(res, '/brukere');
+    }
+    send(res, 404, html('Finnes ikke', `${topBar(me)}<main class="page"><h1>Siden finnes ikke</h1></main>`));
+  }
+
+  const server = http.createServer((req, res) => handle(req, res).catch(e => {
+    if (!e.status) console.error('Feil:', e.message);
+    if (!res.headersSent) send(res, e.status || 500, 'Noe gikk galt. Prøv igjen.', 'text/plain; charset=utf-8'); else res.end();
+  }));
+  server.on('close', () => db.close());
+  server.setupCode = setupCode;
+  return server;
+}
+
+module.exports = { createApp };
+
+if (require.main === module) {
+  const dir = process.env.RAILWAY_VOLUME_MOUNT_PATH || process.env.DATA_DIR;
+  const port = Number(process.env.PORT) || 8080;
+  if (!dir) { console.error('Mangler disk: legg til et volum i Railway, ellers forsvinner brukerne ved hver publisering.'); process.exit(1); }
+  createApp({
+    dbFile: path.join(dir, 'brukere.db'),
+    programFile: path.join(__dirname, 'program.html'),
+    adminEmail: process.env.ADMIN_EPOST
+  }).then(server => {
+    server.listen(port, () => {
+      console.log('Portalen kjører på port ' + port);
+      if (server.setupCode) console.log('Engangskode for første innlogging: ' + server.setupCode);
+    });
+    process.on('SIGTERM', () => { server.close(() => process.exit(0)); server.closeIdleConnections(); setTimeout(() => process.exit(0), 5000).unref(); });
+  }).catch(e => { console.error('Kunne ikke starte: ' + e.message); process.exit(1); });
+}

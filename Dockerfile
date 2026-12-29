@@ -1,5 +1,9 @@
-# Webserver for Railway. Bare selve programmet legges ut, ikke kildekode eller tester.
-FROM caddy:2-alpine
+# Portalen for Railway: innlogging foran DDD-analysen.
+FROM node:24-alpine
 ENV PORT=8080
-COPY Caddyfile /etc/caddy/Caddyfile
-COPY DDD-analyse.html /srv/index.html
+WORKDIR /app
+COPY server/server.js server/test.js ./
+COPY DDD-analyse.html ./program.html
+# Feiler testene, stopper byggingen, og forrige versjon blir liggende ute.
+RUN node --test test.js && rm test.js
+CMD ["node", "server.js"]

@@ -1,0 +1,19 @@
+name: Tester
+on: push
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      # Samme bygging som på Railway. Testene kjøres i Dockerfile.
+      - run: docker build --progress=plain -t portal .
+      - name: Start og kontroller
+        run: |
+          docker run -d --name portal -p 8080:8080 -e DATA_DIR=/data --tmpfs /data -e ADMIN_EPOST=test@eksempel.no portal
+          for i in $(seq 20); do curl -fs localhost:8080/helse && break; sleep 0.5; done
+          curl -fs localhost:8080/oppstart | grep -q 'Første gang'
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8080/ddd)" = 303
+          docker logs portal

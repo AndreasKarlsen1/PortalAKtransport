@@ -1,0 +1,203 @@
+'use strict';
+// Kjøres automatisk når Railway bygger. Feiler en test, blir ikke versjonen lagt ut.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), http = require('node:http');
+const { createApp } = require('./server.js');
+
+const ADMIN = 'sjef@eksempel.no', PW = 'bare-for-testing-1';
+const programFile = [path.join(__dirname, 'program.html'), path.join(__dirname, '..', 'DDD-analyse.html')].find(fs.existsSync);
+let dir, server, port, clock = Date.now(), ipNo = 0;
+const options = () => ({ dbFile: path.join(dir, 'test.db'), programFile, adminEmail: ADMIN, now: () => clock });
+const start = async () => { server = await createApp(options()); await new Promise(r => server.listen(0, '127.0.0.1', r)); port = server.address().port; };
+const stop = () => new Promise(r => { server.close(r); server.closeAllConnections(); });
+
+before(async () => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-')); await start(); });
+after(async () => { await stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+function call(method, url, { cookie = '', form, headers = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const body = form ? new URLSearchParams(form).toString() : '';
+    const h = { ...(cookie && { cookie }), ...(method === 'POST' && { 'sec-fetch-site': 'same-origin', 'content-length': Buffer.byteLength(body) }), 'x-real-ip': 'test-' + (++ipNo), ...headers };
+    for (const k in h) if (h[k] === undefined) delete h[k];
+    const req = http.request({ host: '127.0.0.1', port, method, path: url, headers: h }, res => {
+      let text = ''; res.setEncoding('utf8');
+      res.on('data', d => { text += d; });
+      res.on('end', () => resolve({ status: res.statusCode, to: res.headers.location, headers: res.headers, text, cookie: (res.headers['set-cookie'] || [''])[0].split(';')[0] }));
+    });
+    req.on('error', reject); req.end(body);
+  });
+}
+const login = (epost, passord, extra) => call('POST', '/logg-inn', { form: { epost, passord }, ...extra });
+const tempFrom = r => r.text.match(/<code>([^<]+)<\/code>/)[1];
+const idOf = async (cookie, name) => (await call('GET', '/brukere', { cookie })).text.split('<tr>').find(x => x.includes(name)).match(/name="id" value="(\d+)"/)[1];
+async function newUser(admin, navn, epost, rolle = 'user') {
+  const r = await call('POST', '/brukere/ny', { cookie: admin, form: { navn, epost, rolle } });
+  assert.equal(r.status, 200); return tempFrom(r);
+}
+async function activeUser(admin, navn, epost, passord, rolle) {
+  const temp = await newUser(admin, navn, epost, rolle), a = await login(epost, temp);
+  const r = await call('POST', '/konto', { cookie: a.cookie, form: { naa: temp, ny: passord, ny2: passord } });
+  assert.equal(r.status, 200); return r.cookie;
+}
+
+test('første gang: bare den med koden kan lage administrator, og bare én gang', async () => {
+  const kode = server.setupCode;
+  assert.match(kode, /^[0-9a-f]{6}(-[0-9a-f]{6}){3}$/);
+  assert.equal((await call('GET', '/')).to, '/oppstart');
+  assert.equal((await call('GET', '/logg-inn')).to, '/oppstart');
+  const side = await call('GET', '/oppstart');
+  assert.equal(side.status, 200); assert.ok(!side.text.includes(kode));
+  const prov = (x = {}, extra) => call('POST', '/oppstart', { form: { kode, navn: 'Sjef', epost: ADMIN, ny: PW, ny2: PW, ...x }, ...extra });
+  assert.equal((await prov({ kode: 'feil' })).status, 401);
+  assert.equal((await prov({ kode: '' })).status, 401);
+  assert.equal((await prov({ epost: 'annen@eksempel.no' })).status, 401, 'bare eierens adresse godtas');
+  assert.equal((await prov({ navn: ' ' })).status, 400);
+  assert.equal((await prov({ ny2: 'noe-annet-12345' })).status, 400);
+  assert.equal((await prov({ ny: 'kort', ny2: 'kort' })).status, 400);
+  assert.equal((await prov({}, { headers: { 'sec-fetch-site': 'cross-site' } })).status, 403);
+  // To samtidige forsøk gir bare én konto.
+  const r = await Promise.all([prov(), prov()]);
+  const inne = r.filter(x => x.to === '/' && x.cookie);
+  assert.equal(inne.length, 1);
+  const brukere = (await call('GET', '/brukere', { cookie: inne[0].cookie })).text;
+  assert.equal(brukere.split('<tr>').length - 2, 1); // overskriftsrad + én bruker
+  assert.equal((await call('GET', '/oppstart')).to, '/logg-inn');
+  assert.equal((await prov({ ny: 'et-helt-annet-1', ny2: 'et-helt-annet-1' })).to, '/logg-inn');
+  assert.equal((await login(ADMIN, 'et-helt-annet-1')).status, 401);
+});
+
+test('starter ikke uten eierens e-postadresse', async () => {
+  for (const adminEmail of [undefined, '', 'ikke-epost'])
+    await assert.rejects(createApp({ ...options(), dbFile: ':memory:', adminEmail }), /ADMIN_EPOST/);
+});
+
+test('uten innlogging vises ikke programmet', async () => {
+  for (const url of ['/', '/ddd', '/konto', '/brukere', '/index.html', '/program.html', '/server.js', '/brukere.db', '/../server.js']) {
+    const r = await call('GET', url);
+    assert.equal(r.status, 303, url); assert.equal(r.to, '/logg-inn'); assert.equal(r.text, '');
+  }
+  assert.equal((await call('GET', '/helse')).status, 200);
+  assert.match((await call('GET', '/logg-inn')).text, /AK Transport/);
+});
+
+test('administrator kommer inn og ser programmet', async () => {
+  const r = await login(' SJEF@eksempel.no ', PW);
+  assert.equal(r.status, 303); assert.equal(r.to, '/');
+  const c = r.headers['set-cookie'][0];
+  for (const x of ['__Host-', 'HttpOnly', 'Secure', 'SameSite=Lax']) assert.ok(c.includes(x), x);
+  const hjem = await call('GET', '/', { cookie: r.cookie });
+  assert.equal(hjem.status, 200); assert.match(hjem.text, /href="\/ddd"/); assert.match(hjem.text, /Kommer senere/);
+  const p = await call('GET', '/ddd', { cookie: r.cookie });
+  assert.equal(p.status, 200); assert.match(p.text, /<h1>Kjøre- og hviletid<\/h1>/); assert.match(p.text, /href="\/brukere"/);
+  assert.equal(p.headers['cache-control'], 'no-store');
+  assert.ok(p.text.includes("connect-src 'none'"), 'programmets egen sperre er bevart');
+});
+
+test('samme feilmelding for ukjent bruker og feil passord', async () => {
+  const a = await login(ADMIN, 'feil-passord-her'), b = await login('ukjent@eksempel.no', 'feil-passord-her');
+  assert.equal(a.status, 401); assert.equal(b.status, 401);
+  assert.equal(a.text.replace(ADMIN, ''), b.text.replace('ukjent@eksempel.no', ''));
+});
+
+test('kontoen låses etter fem feil og åpnes etter 15 minutter', async () => {
+  const admin = (await login(ADMIN, PW)).cookie;
+  await activeUser(admin, 'Lås', 'laas@eksempel.no', 'riktig-passord-1');
+  const r = await Promise.all(Array.from({ length: 8 }, () => login('laas@eksempel.no', 'feil-passord-her')));
+  assert.deepEqual(r.map(x => x.status).sort(), [401, 401, 401, 401, 401, 429, 429, 429]);
+  assert.equal((await login('laas@eksempel.no', 'riktig-passord-1')).status, 429);
+  clock += 16 * 60_000;
+  assert.equal((await login('laas@eksempel.no', 'riktig-passord-1')).status, 303);
+});
+
+test('mange forsøk fra samme nettadresse stoppes', async () => {
+  const headers = { 'x-real-ip': 'angriper' };
+  const r = await Promise.all(Array.from({ length: 32 }, (_, i) => login(`x${i}@eksempel.no`, 'feil', { headers })));
+  assert.equal(r.filter(x => x.status === 429).length, 2);
+});
+
+test('ny bruker må velge eget passord og får ikke styre brukere', async () => {
+  const admin = (await login(ADMIN, PW)).cookie, temp = await newUser(admin, 'Kari', 'kari@eksempel.no');
+  const a = await login('kari@eksempel.no', temp);
+  assert.equal(a.to, '/konto');
+  assert.equal((await call('GET', '/', { cookie: a.cookie })).to, '/konto');
+  const bytt = (ny, ny2 = ny, naa = temp) => call('POST', '/konto', { cookie: a.cookie, form: { naa, ny, ny2 } });
+  assert.equal((await bytt('kort')).status, 400);
+  assert.equal((await bytt('nytt-passord-123', 'noe-annet-12345')).status, 400);
+  assert.equal((await bytt(temp)).status, 400);
+  assert.equal((await bytt('nytt-passord-123', undefined, 'feil')).status, 401);
+  const ok = await bytt('nytt-passord-123');
+  assert.equal(ok.status, 200);
+  assert.equal((await call('GET', '/', { cookie: a.cookie })).to, '/logg-inn', 'gammel økt er avsluttet');
+  const p = await call('GET', '/', { cookie: ok.cookie });
+  assert.equal(p.status, 200); assert.doesNotMatch(p.text, /href="\/brukere"/);
+  assert.equal((await call('GET', '/brukere', { cookie: ok.cookie })).status, 403);
+  assert.equal((await call('POST', '/brukere/ny', { cookie: ok.cookie, form: { navn: 'x', epost: 'x@y.no' } })).status, 403);
+  assert.equal((await login('kari@eksempel.no', temp)).status, 401);
+});
+
+test('sperring, nytt passord og rolle virker straks', async () => {
+  const admin = (await login(ADMIN, PW)).cookie;
+  const ola = await activeUser(admin, 'Ola', 'ola@eksempel.no', 'ola-sitt-passord'), id = await idOf(admin, 'Ola');
+  const gjor = what => call('POST', '/brukere/' + what, { cookie: admin, form: { id } });
+  await gjor('rolle'); assert.equal((await call('GET', '/brukere', { cookie: ola })).status, 200);
+  await gjor('rolle'); assert.equal((await call('GET', '/brukere', { cookie: ola })).status, 403);
+  await gjor('sperr');
+  assert.equal((await call('GET', '/', { cookie: ola })).to, '/logg-inn');
+  assert.equal((await login('ola@eksempel.no', 'ola-sitt-passord')).status, 401);
+  await gjor('sperr');
+  assert.equal((await login('ola@eksempel.no', 'ola-sitt-passord')).status, 303);
+  const temp = tempFrom(await gjor('passord'));
+  assert.equal((await login('ola@eksempel.no', 'ola-sitt-passord')).status, 401);
+  assert.equal((await login('ola@eksempel.no', temp)).to, '/konto');
+});
+
+test('administrator kan ikke stenge seg selv ute, og e-post er unik', async () => {
+  const admin = (await login(ADMIN, PW)).cookie;
+  for (const what of ['sperr', 'rolle', 'passord']) assert.equal((await call('POST', '/brukere/' + what, { cookie: admin, form: { id: 1 } })).status, 400);
+  assert.equal((await call('POST', '/brukere/ny', { cookie: admin, form: { navn: 'Kopi', epost: 'SJEF@eksempel.no' } })).status, 409);
+  assert.equal((await call('POST', '/brukere/ny', { cookie: admin, form: { navn: 'Kopi', epost: 'ikke-epost' } })).status, 400);
+});
+
+test('skjemaer fra andre nettsteder avvises', async () => {
+  const admin = (await login(ADMIN, PW)).cookie, form = { navn: 'Hack', epost: 'hack@eksempel.no' };
+  for (const headers of [{ 'sec-fetch-site': 'cross-site' }, { 'sec-fetch-site': 'same-site' }, { 'sec-fetch-site': undefined }, { 'sec-fetch-site': undefined, origin: 'https://ond.no' }])
+    assert.equal((await call('POST', '/brukere/ny', { cookie: admin, form, headers })).status, 403);
+  assert.doesNotMatch((await call('GET', '/brukere', { cookie: admin })).text, /hack@/);
+  assert.equal((await call('POST', '/logg-ut', { cookie: admin, headers: { 'sec-fetch-site': undefined, origin: 'http://127.0.0.1:' + port } })).status, 303);
+});
+
+test('navn med HTML vises som tekst, og store skjemaer avvises', async () => {
+  const admin = (await login(ADMIN, PW)).cookie;
+  await newUser(admin, '<script>alert(1)</script>', 'html@eksempel.no');
+  const t = (await call('GET', '/brukere', { cookie: admin })).text;
+  assert.ok(!t.includes('<script>')); assert.ok(t.includes('&lt;script&gt;'));
+  assert.equal((await login('a@b.no', 'x'.repeat(20_000))).status, 413);
+});
+
+test('utlogging, inaktivitet og sju døgn avslutter økten', async () => {
+  const inne = async c => (await call('GET', '/', { cookie: c })).status === 200;
+  const a = (await login(ADMIN, PW)).cookie;
+  await call('POST', '/logg-ut', { cookie: a }); assert.equal(await inne(a), false);
+  const b = (await login(ADMIN, PW)).cookie;
+  clock += 7 * 3_600_000; assert.equal(await inne(b), true);
+  clock += 7 * 3_600_000; assert.equal(await inne(b), true);
+  clock += 9 * 3_600_000; assert.equal(await inne(b), false);
+  const c = (await login(ADMIN, PW)).cookie;
+  for (let i = 0; i < 24; i++) { clock += 7 * 3_600_000; assert.equal(await inne(c), true); }
+  clock += 3_600_000; assert.equal(await inne(c), false);
+});
+
+test('brukere og økter overlever omstart, og førstegangssiden åpnes ikke igjen', async () => {
+  const c = (await login(ADMIN, PW)).cookie;
+  await stop(); await start();
+  assert.equal(server.setupCode, '');
+  assert.equal((await call('GET', '/oppstart')).to, '/logg-inn');
+  assert.equal((await call('GET', '/', { cookie: c })).status, 200);
+  assert.equal((await login(ADMIN, PW)).status, 303);
+});
+
+test('passord ligger ikke i klartekst i databasen', () => {
+  const raw = fs.readdirSync(dir).map(f => fs.readFileSync(path.join(dir, f), 'latin1')).join('');
+  assert.ok(raw.includes(ADMIN)); assert.ok(!raw.includes(PW)); assert.ok(!raw.includes('nytt-passord-123'));
+});
