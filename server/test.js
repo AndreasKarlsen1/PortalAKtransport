@@ -4,12 +4,12 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), http = require('node:http');
 const { createApp } = require('./server.js');
-const { regnPris } = require('./pris.js');
+const { regnPris, regnVarebil } = require('./pris.js');
 
 const ADMIN = 'sjef@eksempel.no', PW = 'bare-for-testing-1';
 const programFile = [path.join(__dirname, 'program.html'), path.join(__dirname, '..', 'DDD-analyse.html')].find(fs.existsSync);
 let dir, server, port, clock = Date.now(), ipNo = 0;
-const options = () => ({ dbFile: path.join(dir, 'test.db'), programFile, adminEmail: ADMIN, startRates: { dogn: '1000', km: '10', farlig: '100' }, now: () => clock });
+const options = () => ({ dbFile: path.join(dir, 'test.db'), programFile, adminEmail: ADMIN, startRates: { dogn: '1000', km: '10', farlig: '100', vmin: '900', vtimer: '3', vtime: '200', vkm: '5' }, now: () => clock });
 const start = async () => { server = await createApp(options()); await new Promise(r => server.listen(0, '127.0.0.1', r)); port = server.address().port; };
 const stop = () => new Promise(r => { server.close(r); server.closeAllConnections(); });
 
@@ -74,7 +74,7 @@ test('starter ikke uten eierens e-postadresse', async () => {
 });
 
 test('uten innlogging vises ikke programmet', async () => {
-  for (const url of ['/', '/ddd', '/prising', '/pris.js','/konto', '/brukere', '/index.html', '/program.html', '/server.js', '/brukere.db', '/../server.js']) {
+  for (const url of ['/', '/ddd', '/prising', '/prising/varebil', '/pris.js','/konto', '/brukere', '/index.html', '/program.html', '/server.js', '/brukere.db', '/../server.js']) {
     const r = await call('GET', url);
     assert.equal(r.status, 303, url); assert.equal(r.to, '/logg-inn'); assert.equal(r.text, '');
   }
@@ -172,6 +172,27 @@ test('prisen regnes riktig', () => {
   assert.equal(regnPris({ dogn: -1, km: 'x', bom: undefined }, satser).medMva, 0);
   const skjev = regnPris({ dogn: 0.5, km: 33.3, bom: 12.5 }, { dogn: 999, km: 7.77, fortjeneste: 13 });
   assert.equal(skjev.sjafor + skjev.bil + skjev.bom + skjev.fortjeneste, skjev.pris);
+});
+
+test('varebilprisen regnes riktig', () => {
+  const satser = { vmin: 900, vtimer: 3, vtime: 200, vkm: 5 };
+  assert.deepEqual(regnVarebil({ timer: '5.5', km: '100', bom: '50.4', tillegg: '100' }, satser),
+    { minste: 900, ekstra: 500, bil: 500, bom: 50, tillegg: 100, pris: 2050, mva: 513, medMva: 2563, perKm: 20.5 });
+  const kort = regnVarebil({ timer: 1, km: 0 }, satser);
+  assert.equal(kort.pris, 900, 'minsteprisen gjelder også korte turer'); assert.equal(kort.ekstra, 0); assert.equal(kort.perKm, null);
+});
+
+test('varebil har egne satser som ikke påvirker lastebil', async () => {
+  const admin = (await login(ADMIN, PW)).cookie, bruker = await activeUser(admin, 'Vare', 'vare@eksempel.no', 'vare-sitt-passord');
+  const side = (c, url = '/prising/varebil') => call('GET', url, { cookie: c }), lagre = (c, form) => call('POST', '/prising/varebil', { cookie: c, form });
+  const lastebil = (await side(admin, '/prising')).text.match(/<form class="card" id="tur"[^>]*>/)[0];
+  assert.match((await side(admin)).text, /data-type="varebil" data-vmin="900" data-vtimer="3" data-vtime="200" data-vkm="5"/);
+  assert.equal((await lagre(admin, { vmin: 1, vtimer: 25, vtime: 1, vkm: 1 })).status, 400);
+  assert.equal((await lagre(bruker, { vmin: 1, vtimer: 1, vtime: 1, vkm: 1 })).status, 403);
+  assert.equal((await lagre(admin, { vmin: 1000, vtimer: 4, vtime: 250, vkm: '6,5', dogn: 1 })).status, 200);
+  const s = await side(bruker);
+  assert.match(s.text, /data-vmin="1000" data-vtimer="4" data-vtime="250" data-vkm="6.5"/); assert.doesNotMatch(s.text, /Lagre satser/);
+  assert.equal((await side(admin, '/prising')).text.match(/<form class="card" id="tur"[^>]*>/)[0], lastebil);
 });
 
 test('administrator endrer satser, vanlig bruker kan bare bruke dem', async () => {

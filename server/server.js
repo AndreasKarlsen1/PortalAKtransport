@@ -72,6 +72,7 @@ td form{display:inline-block;margin:2px 4px 2px 0}.off{color:#b3261e;font-weight
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px}
 .tile{display:block;min-height:190px;color:inherit;text-decoration:none}.tile svg{width:44px;height:44px;display:block;margin-bottom:10px}
 a.tile:hover{border-color:#2370cd}
+.tabs{display:flex;gap:8px}.tabs a{padding:8px 18px;border:1px solid #8a939e;border-radius:6px;background:#fff;color:#191919;text-decoration:none}.tabs a[aria-current]{background:#2370cd;border-color:#2370cd;color:#fff;font-weight:600}
 .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:20px;align-items:start}
 dl{display:grid;grid-template-columns:1fr auto;margin:8px 0 0}dt,dd{margin:0;padding:8px 0;border-bottom:1px solid #eceff2}dd{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .big{font-weight:600;font-size:20px;padding:14px 0}
@@ -92,29 +93,45 @@ const loginPage = (email = '', error = '') => html('Logg inn', `<main class="cen
 
 const homePage = u => html('Startside', `${topBar(u)}<main class="page"><h1>Hva vil du gjøre?</h1><div class="tiles">
 <a class="card tile" href="/ddd"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M2 38h40" stroke="#8a939e" stroke-width="2"/><path d="M4 30h6v8H4zM30 24h4v14h-4z" fill="#8a939e"/><path d="M12 8h8v30h-8zM22 8h6v30h-6zM36 14h5v24h-5z" fill="#2370cd"/></svg><h2>DDD-filer</h2><p class="muted">Sjekk kjøre- og hviletid fra førerkort og fartsskriver.</p></a>
-<a class="card tile" href="/prising"><svg viewBox="0 0 44 44" aria-hidden="true"><rect x="7" y="3" width="30" height="38" rx="4" fill="none" stroke="#2370cd" stroke-width="3"/><path d="M13 10h18v7H13z" fill="#2370cd"/><path d="M13 23h4v4h-4zM20 23h4v4h-4zM27 23h4v4h-4zM13 31h4v4h-4zM20 31h4v4h-4zM27 31h4v4h-4z" fill="#8a939e"/></svg><h2>Prising</h2><p class="muted">Regn ut pris på et oppdrag.</p></a>
+<a class="card tile" href="/prising"><svg viewBox="0 0 44 44" aria-hidden="true"><rect x="7" y="3" width="30" height="38" rx="4" fill="none" stroke="#2370cd" stroke-width="3"/><path d="M13 10h18v7H13z" fill="#2370cd"/><path d="M13 23h4v4h-4zM20 23h4v4h-4zM27 23h4v4h-4zM13 31h4v4h-4zM20 31h4v4h-4zM27 31h4v4h-4z" fill="#8a939e"/></svg><h2>Prising</h2><p class="muted">Regn ut pris for lastebil eller varebil.</p></a>
 </div></main>`);
 
-const RATES = { dogn: ['Sjåfør, kr per døgn', 100_000], km: ['Bil, kr per km', 1000], farlig: ['Farlig gods, kr per avsender', 100_000], fortjeneste: ['Fortjeneste, % av prisen', 90] };
+const RATES = {
+  dogn: ['Sjåfør, kr per døgn', 100_000], km: ['Bil, kr per km', 1000], farlig: ['Farlig gods, kr per avsender', 100_000], fortjeneste: ['Fortjeneste, % av prisen', 90],
+  vmin: ['Minstepris, kr', 100_000], vtimer: ['Timer i minsteprisen', 24], vtime: ['Kr per ekstra time', 10_000], vkm: ['Kr per km', 1000]
+};
+const PRICING = { lastebil: ['dogn', 'km', 'farlig', 'fortjeneste'], varebil: ['vmin', 'vtimer', 'vtime', 'vkm'] };
+const priceUrl = type => type === 'varebil' ? '/prising/varebil' : '/prising';
 const nok = n => n.toLocaleString('nb-NO', { maximumFractionDigits: 2 });
-const pricePage = (u, r, error = '', ok = '') => html('Prising', `${topBar(u)}<main class="page"><h1>Prising</h1>${note('err', error)}${note('ok', ok)}
-<div class="cols"><form class="card" id="tur" data-dogn="${r.dogn}" data-km="${r.km}" data-farlig="${r.farlig}" data-fortjeneste="${r.fortjeneste}" autocomplete="off"><h2>Oppdraget</h2>
-<label for="dogn">Antall døgn</label><input id="dogn" type="number" min="0" step="0.5" value="1">
-<label for="km">Kilometer</label><input id="km" type="number" min="0" step="any" value="0">
-<label for="bom">Bom og ferge, kr</label><input id="bom" type="number" min="0" step="any" value="0">
-<label for="avsendere">Farlig gods, antall avsendere</label><input id="avsendere" type="number" min="0" step="1" value="0"></form>
-<section class="card" aria-live="polite" aria-atomic="true"><h2>Pris</h2><dl>
-<dt>Sjåfør (${nok(r.dogn)} kr per døgn)</dt><dd id="ut-sjafor"></dd>
-<dt>Bil (${nok(r.km)} kr per km)</dt><dd id="ut-bil"></dd>
-<dt>Bom og ferge</dt><dd id="ut-bomsum"></dd>
-<dt>Farlig gods (${nok(r.farlig)} kr per avsender)</dt><dd id="ut-farlig"></dd>
-<dt>Fortjeneste (${nok(r.fortjeneste)} %)</dt><dd id="ut-fortjeneste"></dd>
-<dt class="big">Pris eks. mva.</dt><dd class="big" id="ut-pris"></dd>
-<dt>Mva. 25 %</dt><dd id="ut-mva"></dd>
-<dt>Pris inkl. mva.</dt><dd id="ut-medMva"></dd></dl></section></div>
-${u.role === 'admin' ? `<form class="card" method="post" action="/prising" autocomplete="off"><h2>Satser</h2><p class="muted">Gjelder for alle som bruker prisingen. Bare administrator kan endre dem.</p><div class="row">${
-  Object.entries(RATES).map(([k, [label, max]]) => `<div><label for="s-${k}">${label}</label><input id="s-${k}" name="${k}" type="number" min="0" max="${max}" step="0.01" required value="${r[k]}"></div>`).join('')
+const field = (id, label, value, step = 'any') => `<label for="${id}">${label}</label><input id="${id}" type="number" min="0" step="${step}" value="${value}">`;
+const line = (label, key, cls = '') => `<dt${cls}>${label}</dt><dd${cls} data-ut="${key}"></dd>`;
+const totals = line('Pris eks. mva.', 'pris', ' class="big"') + line('Mva. 25 %', 'mva') + line('Pris inkl. mva.', 'medMva');
+const PRICE_VIEW = {
+  lastebil: r => ({
+    fields: field('dogn', 'Antall døgn', 1, 0.5) + field('km', 'Kilometer', 0) + field('bom', 'Bom og ferge, kr', 0) + field('avsendere', 'Farlig gods, antall avsendere', 0, 1),
+    lines: line(`Sjåfør (${nok(r.dogn)} kr per døgn)`, 'sjafor') + line(`Bil (${nok(r.km)} kr per km)`, 'bil') + line('Bom og ferge', 'bom')
+      + line(`Farlig gods (${nok(r.farlig)} kr per avsender)`, 'farlig') + line(`Fortjeneste (${nok(r.fortjeneste)} %)`, 'fortjeneste') + totals
+  }),
+  varebil: r => ({
+    fields: '<p class="muted">Utfylt med Sandnes–Mongstad tur/retur som eksempel. Skriv inn din egen tur.</p>'
+      + field('timer', 'Timer totalt, med retur og venting', 12, 0.5) + field('km', 'Kilometer totalt, med retur', 572) + field('bom', 'Bom og ferge, kr', 903)
+      + '<p class="hint"><a href="https://bompengekalkulator.no" target="_blank" rel="noopener noreferrer">Finn km, tid, bom og ferge</a> (åpnes i ny fane)</p>'
+      + field('tillegg', 'Andre tillegg, kr (overtid, overnatting)', 0),
+    lines: line(`Minstepris (${nok(r.vtimer)} timer)`, 'minste') + line(`Timer utover ${nok(r.vtimer)} (${nok(r.vtime)} kr per time)`, 'ekstra') + line(`Bil (${nok(r.vkm)} kr per km)`, 'bil')
+      + line('Bom og ferge', 'bom') + line('Andre tillegg', 'tillegg') + totals + line('Eks. mva. per km', 'perKm')
+  })
+};
+const pricePage = (u, r, type, error = '', ok = '') => {
+  const v = PRICE_VIEW[type](r);
+  const tab = (t, label) => `<a href="${priceUrl(t)}"${t === type ? ' aria-current="page"' : ''}>${label}</a>`;
+  return html(type === 'varebil' ? 'Prising varebil' : 'Prising lastebil', `${topBar(u)}<main class="page"><h1>Prising</h1>
+<nav class="tabs" aria-label="Velg bil">${tab('lastebil', 'Lastebil')}${tab('varebil', 'Varebil')}</nav>${note('err', error)}${note('ok', ok)}
+<div class="cols"><form class="card" id="tur" data-type="${type}" ${PRICING[type].map(k => `data-${k}="${r[k]}"`).join(' ')} autocomplete="off"><h2>Oppdraget</h2>${v.fields}</form>
+<section class="card" aria-live="polite" aria-atomic="true"><h2>Pris</h2><dl>${v.lines}</dl></section></div>
+${u.role === 'admin' ? `<form class="card" method="post" action="${priceUrl(type)}" autocomplete="off"><h2>Satser for ${type}</h2><p class="muted">Gjelder for alle som bruker prisingen. Bare administrator kan endre dem.</p><div class="row">${
+  PRICING[type].map(k => `<div><label for="s-${k}">${RATES[k][0]}</label><input id="s-${k}" name="${k}" type="number" min="0" max="${RATES[k][1]}" step="0.01" required value="${r[k]}"></div>`).join('')
 }</div><button class="go">Lagre satser</button></form>` : ''}</main><script src="/pris.js"></script>`);
+};
 
 const accountPage =(u, error = '', ok = '') => html('Min konto', `${topBar(u)}<main class="page"><form class="card" method="post" action="/konto">
 <h1>${u.must_change ? 'Velg ditt eget passord' : 'Min konto'}</h1><p class="muted">${esc(u.name)}, ${esc(u.email)}</p>
@@ -173,12 +190,12 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, now
   };
   const getRates = () => Object.fromEntries(Object.keys(RATES).map(k =>
     [k, get('SELECT value FROM rates WHERE name = ?', k)?.value ?? parseRate(k, startRates[k]) ?? 0]));
-  async function saveRates(req, res, me) {
-    const f = await readForm(req), next = Object.keys(RATES).map(k => [k, parseRate(k, f.get(k))]);
+  async function saveRates(req, res, me, type) {
+    const f = await readForm(req), next = PRICING[type].map(k => [k, parseRate(k, f.get(k))]);
     const bad = next.find(([, v]) => v === null);
-    if (bad) return send(res, 400, pricePage(me, getRates(), `«${RATES[bad[0]][0]}» må være et tall fra 0 til ${nok(RATES[bad[0]][1])}.`));
+    if (bad) return send(res, 400, pricePage(me, getRates(), type, `«${RATES[bad[0]][0]}» må være et tall fra 0 til ${nok(RATES[bad[0]][1])}.`));
     for (const [k, v] of next) run('INSERT INTO rates (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value', k, v);
-    send(res, 200, pricePage(me, getRates(), '', 'Satsene er lagret.'));
+    send(res, 200, pricePage(me, getRates(), type, '', 'Satsene er lagret.'));
   }
 
   const css = CSS.trim();
@@ -353,10 +370,11 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, now
       return send(res, 200, program.replace('<body>', () => '<body>' + bar(me)));
     }
     if (url === '/pris.js' && !post) return send(res, 200, priceJs, 'text/javascript; charset=utf-8');
-    if (url === '/prising') {
+    if (url === '/prising' || url === '/prising/varebil') {
+      const type = url === '/prising' ? 'lastebil' : 'varebil';
       res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'self'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
-      if (!post) return send(res, 200, pricePage(me, getRates()));
-      return me.role === 'admin' ? saveRates(req, res, me) : send(res, 403, pricePage(me, getRates(), 'Bare administrator kan endre satsene.'));
+      if (!post) return send(res, 200, pricePage(me, getRates(), type));
+      return me.role === 'admin' ? saveRates(req, res, me, type) : send(res, 403, pricePage(me, getRates(), type, 'Bare administrator kan endre satsene.'));
     }
     if (url === '/brukere' || url.startsWith('/brukere/')) {
       if (me.role !== 'admin') return send(res, 403, html('Ingen tilgang', `${topBar(me)}<main class="page"><h1>Bare administrator har tilgang hit</h1></main>`));
@@ -387,7 +405,8 @@ if (require.main === module) {
     dbFile: path.join(dir, 'brukere.db'),
     programFile: path.join(__dirname, 'program.html'),
     adminEmail: process.env.ADMIN_EPOST,
-    startRates: { dogn: process.env.PRIS_DOGN, km: process.env.PRIS_KM, farlig: process.env.PRIS_FARLIG }
+    startRates: { dogn: process.env.PRIS_DOGN, km: process.env.PRIS_KM, farlig: process.env.PRIS_FARLIG,
+      vmin: process.env.VAREBIL_MIN, vtimer: process.env.VAREBIL_TIMER, vtime: process.env.VAREBIL_TIME, vkm: process.env.VAREBIL_KM }
   }).then(server => {
     server.listen(port, () => {
       console.log('Portalen kjører på port ' + port);
