@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="nb"><head><meta charset="utf-8"><title>Tester</title></head>
+<body><h1>Tester</h1><pre id="out"></pre>
+<script src="js/ddd.js"></script><script src="js/regler.js"></script><script src="js/demo.js"></script>
+<script>
+'use strict';
+const lines = []; let failed = 0, n = 0;
+function test(name, fn) { n++; try { fn(); lines.push('OK    ' + name); } catch (e) { failed++; lines.push('FEIL  ' + name + ': ' + e.message); } }
+function eq(a, b, m = '') { const x = JSON.stringify(a), y = JSON.stringify(b); if (x !== y) throw new Error(m + ' fikk ' + x + ', ventet ' + y); }
+
+const H = 60, DAY = 1440, MON = Date.UTC(2026, 5, 1) / 60000; // mandag 1. juni 2026
+/* Lager tidslinje fra [type, minutter, tillegg]. Starter kl. 00 UTC mandag. */
+function line(plan, t = MON) { return plan.map(([type, len, x]) => { const s = { s: t, e: t + len, t: type, co: false, crew: false, manual: false, ...x }; t += len; return s; }); }
+function run(plan, opt = {}, cond = []) { return Regler.analyze(line(plan), cond.map(c => ({ time: MON + c[0], type: c[1] })), { zone: 'UTC', ...opt }); }
+const found = (r, rule) => r.violations.filter(v => v.rule === rule).map(v => [v.sev, v.value]);
+/* Døgn med gitt kjøring (lovlige pauser) og resten hvile. */
+function day(drive, start = 6 * H) {
+  const p = [['R', start]]; let left = drive, used = start;
+  while (left > 0) { const d = Math.min(270, left); p.push(['D', d]); used += d; left -= d; if (left > 0) { p.push(['R', 45]); used += 45; } }
+  p.push(['R', DAY - used]); return p;
+}
+const days = a => a.flatMap(d => (d === 0 ? [['R', DAY]] : day(d)));
+
+/* ---- Pause ---- */
+test('ukestart 1. juni 2026 er mandag', () => eq(Regler.weekStart(MON + 100, 'UTC'), MON));
+test('4:30 kjøring er lovlig', () => eq(found(run([['R', 600], ['D', 270], ['R', 45], ['D', 200], ['R', 700]]), 'pause'), []));
+test('4:31 uten pause er brudd', () => eq(found(run([['R', 600], ['D', 271], ['R', 45]]), 'pause'), [['MI', 271]]));
+test('delt pause 15 + 30 godtas', () => eq(found(run([['R', 600], ['D', 120], ['R', 15], ['D', 150], ['R', 30], ['D', 270], ['R', 700]]), 'pause'), []));
+test('delt pause 30 + 15 godtas ikke', () => eq(found(run([['R', 600], ['D', 120], ['R', 30], ['D', 150], ['R', 15], ['D', 60], ['R', 700]]), 'pause'), [['SI', 330]]));
+test('15 + 15 gir ikke pause', () => eq(found(run([['R', 600], ['D', 120], ['R', 15], ['D', 150], ['R', 15], ['D', 95], ['R', 700]]), 'pause'), [['VSI', 365]]));
+test('turbuss: 20 + 25 godtas', () => eq(found(run([['R', 600], ['D', 120], ['R', 20], ['D', 150], ['R', 25], ['D', 95], ['R', 700]], { bus: true }), 'pause'), []));
+test('annet arbeid er ikke pause', () => eq(found(run([['R', 600], ['D', 200], ['W', 60], ['D', 100], ['R', 700]]), 'pause'), [['SI', 300]]));
+test('medførers tilgjengelighet er pause', () => eq(found(run([['R', 600], ['D', 200, { crew: true }], ['A', 45, { crew: true, co: true }], ['D', 200, { crew: true }], ['R', 700]]), 'pause'), []));
+test('kjøring ute av virkeområdet teller ikke', () => eq(found(run([['R', 600], ['D', 300], ['R', 700]], {}, [[600, 1], [900, 2]]), 'pause'), []));
+
+/* ---- Daglig kjøring ---- */
+test('10 timer to ganger i uken er lovlig', () => eq(found(run(days([600, 600, 540, 0])), 'daglig kjøretid'), []));
+test('tredje utvidelse er brudd', () => eq(found(run(days([600, 600, 570, 0])), 'daglig kjøretid'), [['MI', 570]]));
+test('10:30 er brudd på 10-timersgrensen', () => eq(found(run(days([630, 0])), 'daglig kjøretid'), [['MI', 630]]));
+
+/* ---- Døgnhvil ---- */
+const shift = (work, rest) => [['W', work], ['R', rest]];
+test('11 timer hvile er normal', () => { const r = run([['R', 600], ...shift(780, 660), ...shift(600, 900)]); eq(found(r, 'døgnhvil'), []); eq(r.periods[0].restKind, 'normal'); });
+test('9 timer hvile er redusert', () => eq(run([['R', 600], ...shift(900, 540), ...shift(600, 900)]).periods[0].restKind, 'redusert'));
+test('fjerde reduserte hvile er brudd', () => { const s = shift(900, 540); eq(found(run([['R', 600], ...s, ...s, ...s, ...s, ...shift(600, 900)]), 'døgnhvil'), [['SI', 540]]); });
+test('ukehvil nullstiller reduserte hviler', () => { const s = shift(900, 540); eq(found(run([['R', 600], ...s, ...s, ...s, ['W', 600], ['R', 1500], ...s, ...shift(600, 900)]), 'døgnhvil'), []); });
+test('lang hvile som starter for sent er brudd', () => eq(found(run([['R', 600], ...shift(960, 720), ...shift(600, 900)]), 'døgnhvil'), [['MI', 480]]));
+test('hvile på 7,5 timer avslutter perioden', () => { const r = run([['R', 600], ...shift(600, 450), ...shift(600, 900)]); eq(found(r, 'døgnhvil'), [['SI', 450]]); eq(r.periods.length, 2); });
+test('delt døgnhvil 3 + 9', () => { const r = run([['R', 600], ['W', 300], ['R', 180], ['W', 420], ['R', 540], ...shift(600, 900)]); eq(found(r, 'døgnhvil'), []); eq(r.periods[0].restKind, 'delt'); });
+test('delt døgnhvil 8 + 9 regnes som én periode', () => { const r = run([['R', 600], ['W', 200], ['R', 480], ['W', 200], ['R', 540], ...shift(600, 900)]); eq(r.periods[0].restKind, 'delt'); eq(found(r, 'døgnhvil'), []); });
+test('to førere: 9 timer innen 30 timer', () => { const c = { crew: true }; const r = run([['R', 600], ['D', 270, c], ['A', 270, { crew: true, co: true }], ['D', 200, c], ['A', 460, { crew: true, co: true }], ['R', 600], ...shift(600, 900)]); eq(r.periods[0].crew, true); eq(found(r, 'døgnhvil'), []); });
+test('samme skift med én fører er brudd', () => eq(found(run([['R', 600], ['D', 270], ['A', 270], ['D', 200], ['A', 460], ['R', 600], ...shift(600, 900)]), 'døgnhvil'), [['VSI', 240]]));
+test('fergehvile kan avbrytes', () => { const p = [['R', 600], ['W', 600], ['R', 120], ['D', 20], ['R', 580], ...shift(600, 900)]; eq(run(p, {}, [[1200, 3]]).periods[0].rest, 700); eq(run(p, {}, [[1200, 3]]).periods[0].drive, 20); });
+test('uten registrering: hvile kan slås av', () => { const p = [['R', 600], ['W', 600], ['U', 840], ...shift(600, 900)]; eq(found(run(p), 'døgnhvil'), []); eq(found(run(p, { unknownAsRest: false }), 'døgnhvil').length, 1); });
+
+/* ---- Uke ---- */
+test('56 timer er lovlig, 57 er brudd', () => {
+  eq(found(run(days([600, 600, 540, 540, 540, 540, 0])), 'ukentlig kjøretid'), []);
+  eq(found(run(days([600, 600, 600, 540, 540, 540, 0])), 'ukentlig kjøretid'), [['MI', 3420]]);
+});
+test('over 90 timer på to uker', () => eq(found(run(days([540, 540, 540, 540, 540, 0, 0, 540, 540, 540, 540, 570, 0, 0])), 'to ukers kjøretid'), [['MI', 5430]]));
+test('normale helger gir ingen ukehvilbrudd', () => { const w = [480, 480, 480, 480, 480, 0, 0]; eq(run(days([...w, ...w, ...w])).violations, []); });
+const REDUCED = [480, 480, 480, 480, 480, 480, 0]; // 6:00–14:45 lørdag -> 39:15 hvile
+test('to reduserte ukehviler på rad', () => { const r = run(days([480, 480, 480, 480, 480, 0, 0, ...REDUCED, ...REDUCED, 480])); eq(found(r, 'ukehvil'), [['SI', 2355]]); });
+test('internasjonal gods tillater to reduserte på rad', () => { const N = [480, 480, 480, 480, 480, 0, 0]; eq(found(run(days([...N, ...REDUCED, ...REDUCED, ...N, 480]), { international: true }), 'ukehvil'), []); });
+test('internasjonal gods: tre på rad er brudd', () => { const N = [480, 480, 480, 480, 480, 0, 0]; eq(found(run(days([...N, ...REDUCED, ...REDUCED, ...REDUCED, ...N, 480]), { international: true }), 'ukehvil').length > 0, true); });
+test('mer enn seks døgn uten ukehvil', () => eq(found(run(days([0, 480, 480, 480, 480, 480, 480, 480, 0, 0])), 'ukehvil').length, 1));
+test('kompensasjon finnes i forlenget helg', () => { const N = [480, 480, 480, 480, 480, 0, 0]; const r = run(days([...N, ...REDUCED, ...N, 480])); eq(r.weeklyRests.filter(x => !x.regular).map(x => x.comp), ['funnet']); });
+test('manglende kompensasjon varsles etter fristen', () => { // korte netter (9:00–9:30) og knappe helger
+  const wk = [];
+  const long = () => [['R', 180], ['W', 870], ['R', 390]]; // 03:00–17:30, 9:30 hvile
+  const week = red => { for (let i = 0; i < 5; i++) wk.push(...long()); if (red) wk.push(['R', 180], ['W', 870], ['R', 390 + DAY]); else wk.push(['R', 540], ['W', 60], ['R', 840], ['R', DAY]); };
+  week(false); for (let i = 0; i < 5; i++) week(true);
+  const r = run(wk); eq(found(r, 'kompensasjon').length > 0, true);
+});
+
+/* ---- Tid ---- */
+test('sommertid 2026', () => { const t = Date.UTC(2026, 2, 29, 1) / 60000; eq([Regler.offset(t - 1), Regler.offset(t)], [60, 120]); const h = Date.UTC(2026, 9, 25, 1) / 60000; eq([Regler.offset(h - 1), Regler.offset(h)], [120, 60]); });
+test('uke med vintertid er 169 timer', () => { const w = Regler.weekStart(Date.UTC(2026, 9, 21) / 60000); eq(Regler.nextWeek(w) - w, 169 * 60); });
+
+/* ---- Kortfil ---- */
+const LOG = Demo.shifts([
+  { start: MON + 300, plan: [['W', 20], ['D', 200], ['R', 45], ['D', 100]] },
+  { start: MON + DAY + 300, plan: [['W', 30, { manual: true }], ['D', 60, { crew: true }], ['A', 60, { crew: true, co: true }]] }]);
+const flat = s => s.filter(x => x.t !== 'U').map(x => [x.t, x.s - MON, x.e - MON, x.manual, x.co, x.crew]);
+const WANT = [['W', 300, 320, false, false, false], ['D', 320, 520, false, false, false], ['R', 520, 565, false, false, false], ['D', 565, 665, false, false, false],
+  ['W', DAY + 300, DAY + 330, true, false, false], ['D', DAY + 330, DAY + 390, false, false, true], ['A', DAY + 390, DAY + 450, false, true, true]];
+const load = (...files) => { const m = new Map(); files.forEach(f => DDD.mergeInto(m, DDD.parse(f))); return m; };
+for (const offset of [0, 13765, 13770, 13775]) {
+  test('kortfil leses, ringbuffer fra ' + offset, () => {
+    const p = DDD.parse(Demo.cardFile(LOG, { offset, surname: 'Bjørnsåsen' })); eq(p.warnings, []); eq(p.drivers[0].surname, 'Bjørnsåsen'); eq(p.drivers[0].birth, '1985-05-17');
+    eq(flat(DDD.timeline([...load(Demo.cardFile(LOG, { offset })).values()][0])), WANT);
+  });
+}
+test('to avlesninger av samme kort slås sammen', () => {
+  const early = Demo.cardFile(LOG.slice(0, 3)), late = Demo.cardFile(LOG, { card: 'DEMO000000000111' });
+  for (const f of [[early, late], [late, early]]) { const m = load(...f); eq(m.size, 1); eq(flat(DDD.timeline([...m.values()][0])), WANT); }
+});
+test('avkortet kortfil gir varsel', () => eq(DDD.parse(Demo.cardFile(LOG).slice(0, 5000)).warnings.length > 0, true));
+test('tilfeldige bytes avvises', () => { for (let k = 0; k < 200; k++) { const b = crypto.getRandomValues(new Uint8Array(3000)); if (k % 2) b[0] = 0x76; let ok = true; try { DDD.parse(b); } catch (e) { ok = !(e instanceof Error) || e instanceof TypeError || e instanceof RangeError ? false : true; } eq(ok, true); } });
+
+/* ---- Kjøretøyfiler ---- */
+const W = () => new Demo.Writer();
+const CHANGES = [{ t: 'U', m: 0 }, { t: 'U', m: 0, co: true }, { t: 'W', m: 300 }, { t: 'D', m: 320, crew: true }, { t: 'A', m: 320, co: true, crew: true }, { t: 'R', m: 520 }, { t: 'U', m: 700 }, { t: 'U', m: 530, co: true }];
+function iw(card, name, slot, a, b, g2) {
+  const w = W().text(name, 36).text('Test', 36).u8(1).u8(0x25).ascii(card, 16); if (g2) w.u8(2);
+  w.time(31600000).time(a).u24(1000).u8(slot).time(b).u24(1200).u8(0x25).text('AB 1', 14).time(a); if (g2) w.u8(2);
+  return w.u8(0);
+}
+const IWS = g2 => [iw('DEMO000000000100', 'Demosen', 0, MON + 300, MON + 700, g2), iw('TEST222222222200', 'Medfører', 1, MON + 310, MON + 530, g2)];
+function vuG1() {
+  const w = W().u8(0x76).u8(1).fill(388).ascii('VIN00000000000001', 17).u8(0x25).text('AB 12345', 14).time(MON + 2 * DAY).fill(8).u8(0).fill(58).u8(1).fill(98).u8(1).fill(31).fill(128);
+  w.u8(0x76).u8(2).time(MON).u24(1200).u16(2); IWS(false).forEach(x => w.raw(x.a));
+  w.u16(CHANGES.length); CHANGES.forEach(c => w.u16(Demo.change(c)));
+  w.u8(1).u8(1).u8(0x25).ascii('DEMO000000000100', 16).time(MON + 300).u8(0).u8(0x25).u8(0).u24(1000);
+  w.u16(1).time(MON + 400).u8(3).fill(128);
+  w.u8(0x76).u8(3).u8(1).fill(82).u8(1).fill(83).fill(9).u8(1).fill(31).u8(0).fill(128);
+  w.u8(0x76).u8(4).u16(2).fill(128).fill(128); w.u8(0x76).u8(5).fill(136).u8(1).fill(167).fill(128);
+  return w.bytes();
+}
+function vuG2(trep) {
+  const w = W(); const arr = (type, size, recs) => { w.u8(type).u16(size).u16(recs.length); recs.forEach(r => w.raw(r.a)); };
+  w.u8(0x76).u8(trep - 1); arr(4, 200, [W().fill(200)]); arr(4, 200, [W().fill(200)]); arr(10, 17, [W().ascii('VIN00000000000001', 17)]);
+  if (trep === 0x32) arr(11, 15, [W().u8(0x25).text('AB 12345', 14)]); else arr(11, 14, [W().text('AB 12345', 14)]);
+  arr(3, 4, [W().time(MON + 2 * DAY)]); arr(12, 8, []); arr(8, 64, [W().fill(64)]);
+  w.u8(0x76).u8(trep); arr(6, 4, [W().time(MON)]); arr(5, 3, [W().u24(1200)]); arr(13, 131, IWS(true)); arr(1, 2, CHANGES.map(c => W().u16(Demo.change(c))));
+  arr(28, 41, []); arr(22, 58, []); arr(9, 5, [W().time(MON + 400).u8(3)]); if (trep === 0x32) { arr(34, 55, []); arr(35, 58, []); } arr(8, 64, [W().fill(64)]);
+  return w.bytes();
+}
+for (const [name, file] of [['gen1', vuG1()], ['gen2', vuG2(0x22)], ['gen2v2', vuG2(0x32)]]) {
+  test('kjøretøyfil ' + name, () => {
+    const p = DDD.parse(file); eq(p.warnings, []); eq(p.vehicle.reg.number, 'AB 12345'); eq(p.drivers.length, 2);
+    const segs = [...load(file).values()].map(d => flat(DDD.timeline(d)));
+    eq(segs[0], [['W', 300, 320, false, false, false], ['D', 320, 520, false, false, true], ['R', 520, 700, false, false, false]]);
+    eq(segs[1], [['A', 320, 530, false, true, true]]);
+    eq(p.drivers[0].conditions.length, 1);
+  });
+}
+test('kjøretøydata fyller hull i kortdata', () => {
+  const m = load(vuG1(), Demo.cardFile(LOG.slice(5))); eq(m.size, 2);
+  const s = flat(DDD.timeline(m.get('37:DEMO0000000001'))); eq(s.length, 6); eq(s[0], ['W', 300, 320, false, false, false]);
+});
+test('eksempelfilen gir forventede bruddtyper', () => {
+  const d = [...load(Demo.demoFile()).values()][0]; const r = Regler.analyze(DDD.timeline(d), d.conditions);
+  lines.push('      ' + r.violations.map(v => v.rule + ' ' + v.sev + ' ' + v.value).join(' | '));
+  eq(['pause', 'døgnhvil', 'daglig kjøretid'].every(x => r.violations.some(v => v.rule === x)), true);
+});
+document.getElementById('out').textContent = `${n - failed} av ${n} bestått\n\n` + lines.join('\n');
+document.title = failed ? failed + ' feil' : 'Alle bestått';
+</script></body></html>

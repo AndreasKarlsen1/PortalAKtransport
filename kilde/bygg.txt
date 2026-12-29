@@ -1,0 +1,10 @@
+# Pakker kilde\ til frittstaaende HTML-filer. Lim inn i PowerShell i denne mappen.
+$k = Join-Path (Get-Location) 'kilde'
+function Merge-Page($inn, $ut) {
+  $t = [IO.File]::ReadAllText((Join-Path $k $inn))
+  $t = [regex]::Replace($t, '<link rel="stylesheet" href="([^"]+)">', { param($m) "<style>`n" + [IO.File]::ReadAllText((Join-Path $k $m.Groups[1].Value)) + '</style>' })
+  $t = [regex]::Replace($t, '<script src="([^"]+)"></script>', { param($m) "<script>`n" + [IO.File]::ReadAllText((Join-Path $k $m.Groups[1].Value)) + '</script>' })
+  [IO.File]::WriteAllText((Join-Path (Get-Location) $ut), $t, (New-Object Text.UTF8Encoding $false))
+}
+Merge-Page 'index.html' 'DDD-analyse.html'
+Merge-Page 'tester.html' 'kilde\DDD-tester.html'

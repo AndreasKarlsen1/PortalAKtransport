@@ -1,0 +1,38 @@
+# DDD-analyse – kjøre- og hviletid
+
+Åpne `DDD-analyse.html` i Edge, Chrome eller Firefox og slipp inn DDD-filer. Ingen installasjon, og ingen data sendes ut.
+
+## Filer som leses
+- Førerkort, gen1 og gen2
+- Fartsskriver/kjøretøy, gen1, gen2 og gen2 versjon 2
+
+Kortdata går foran kjøretøydata. Kjøretøydata fyller bare hull. Digitale signaturer kontrolleres ikke.
+
+## Regler som kontrolleres (forordning 561/2006)
+| Regel | Krav |
+|---|---|
+| Pause, art. 7 | 45 min etter 4:30 kjøring, eller 15 + 30 min i den rekkefølgen |
+| Daglig kjøring, art. 6 nr. 1 | 9 t, eller 10 t to ganger per uke |
+| Ukentlig kjøring, art. 6 nr. 2 | 56 t |
+| To uker, art. 6 nr. 3 | 90 t |
+| Døgnhvil, art. 8 | 11 t, delt 3 + 9 t, eller 9 t inntil tre ganger mellom ukehviler |
+| To førere, art. 8 nr. 5 | 9 t innen 30 t |
+| Ukehvil, art. 8 nr. 6 | 45 t eller redusert 24 t, senest etter seks 24-timersperioder |
+| Kompensasjon | Samlet, innen utgangen av tredje uke etter |
+| Ferge/tog, art. 9 | Inntil to avbrudd, til sammen høyst 1 t |
+
+## Tolkninger
+- Tid uten registrering regnes som hvile. Dette kan slås av, og da regnes den ikke som hvile.
+- En hvil på 7–9 timer avslutter den daglige kjøreperioden, men gir brudd på døgnhvilen. Kortere hvil gjør at kjøringen summeres videre.
+- Fire eller flere reduserte døgnhviler: hvil som går over i ukehvil, telles ikke med.
+- Hvile helt i starten av dataene antas å være fullført.
+- Siste aktivitet på kortets nyeste dag har ukjent slutt og tas ikke med.
+- Uker følger norsk tid, eller UTC hvis det er valgt.
+- «Internasjonal godstransport» tillater to reduserte ukehviler på rad, men krever minst to normale i fire uker. Vilkårene om sted og kompensasjon før neste ukehvil må kontrolleres manuelt.
+- Alvorlighetsgradene bygger på EUs brudd-tabeller og er veiledende.
+
+## Ikke med
+Art. 12 (uforutsette forhold), 12-dagersregelen, utsatt døgnhvil for turbuss, avbrutt ukehvil på ferge utover hovedregelen, AETR, nasjonale unntak, arbeidstidsregler, overnatting i kjøretøyet, hjemreise hver fjerde uke og manipulasjonskontroll.
+
+## Endre programmet
+Kildekoden ligger i `kilde/`. Lim innholdet i `kilde/bygg.txt` inn i PowerShell fra denne mappen for å bygge på nytt. Testene ligger i `kilde/DDD-tester.html`.

@@ -1,0 +1,1060 @@
+<!DOCTYPE html>
+<html lang="nb"><head><meta charset="utf-8"><title>Tester</title></head>
+<body><h1>Tester</h1><pre id="out"></pre>
+<script>
+/* DDD-leser: førerkort (gen1/gen2) og kjøretøyenhet (gen1/gen2/gen2v2).
+ * All tid internt er hele minutter siden 1970-01-01 00:00 UTC.
+ * Digitale signaturer blir IKKE kontrollert.
+ */
+(function (root) {
+  'use strict';
+  const DAY = 1440;
+  const TYPES = ['R', 'A', 'W', 'D']; // hvile/pause, tilgjengelighet, annet arbeid, kjøring
+
+  class Reader {
+    constructor(bytes, pos = 0, end = bytes.length) {
+      this.b = bytes; this.p = pos; this.end = end;
+    }
+    need(n) { if (this.p + n > this.end) throw new Error('Uventet slutt på data ved byte ' + this.p); }
+    skip(n) { this.need(n); this.p += n; return this; }
+    u8() { this.need(1); return this.b[this.p++]; }
+    u16() { return this.u8() * 256 + this.u8(); }
+    u24() { return this.u16() * 256 + this.u8(); }
+    u32() { return this.u16() * 65536 + this.u16(); }
+    sub(n) { this.need(n); const r = new Reader(this.b, this.p, this.p + n); this.p += n; return r; }
+    left() { return this.end - this.p; }
+    ascii(n) {
+      this.need(n);
+      let s = '';
+      for (let i = 0; i < n; i++) { const c = this.b[this.p + i]; if (c >= 32 && c < 255) s += String.fromCharCode(c); }
+      this.p += n;
+      return s.trim();
+    }
+    /* Tekst der første byte angir ISO 8859-tegnsett. */
+    text(n) {
+      this.need(n);
+      const cp = this.b[this.p];
+      const raw = this.b.slice(this.p + 1, this.p + n).filter(c => c >= 32 && c !== 255);
+      this.p += n;
+      let dec;
+      try { dec = new TextDecoder('iso-8859-' + (cp >= 1 && cp <= 16 ? cp : 1)); } catch (e) { dec = new TextDecoder('iso-8859-1'); }
+      return dec.decode(raw).trim();
+    }
+    time() { // sekunder -> minutter; null når feltet er tomt
+      const t = this.u32();
+      return t === 0 || t === 0xFFFFFFFF ? null : Math.floor(t / 60);
+    }
+    bcdDate() {
+      const h = [this.u8(), this.u8(), this.u8(), this.u8()].map(x => x.toString(16).padStart(2, '0'));
+      const s = h[0] + h[1] + '-' + h[2] + '-' + h[3];
+      return /^(19|20)\d\d-\d\d-\d\d$/.test(s) ? s : null;
+    }
+    odo() { const o = this.u24(); return o === 0xFFFFFF ? null : o; }
+    reg() { const nation = this.u8(); return { nation, number: this.text(14) }; }
+    fullCard(withGen) {
+      const c = { type: this.u8(), nation: this.u8(), number: this.ascii(16) };
+      if (withGen) c.gen = this.u8();
+      return c;
+    }
+  }
+
+  function decodeChange(v) {
+    return {
+      co: !!(v & 0x8000), c: !!(v & 0x4000), out: !!(v & 0x2000),
+      t: TYPES[(v >> 11) & 3], m: v & 0x7FF
+    };
+  }
+
+  /* ---------- Førerkort ---------- */
+
+  function parseCard(bytes) {
+    const ef = {}, warnings = [];
+    const r = new Reader(bytes);
+    while (r.left() >= 5) {
+      const fid = r.u16(), app = r.u8(), len = r.u16();
+      if (fid === 0 && len === 0) break;
+      if (app > 3 && app !== 0x10) { warnings.push('Ukjent blokk ved byte ' + (r.p - 5) + '; resten av filen er ikke lest.'); break; }
+      if (len > r.left()) { warnings.push('Filen er avkortet i blokk ' + fid.toString(16).padStart(4, '0') + '.'); break; }
+      const body = r.sub(len);
+      if (app === 0 || app === 2) ef[fid.toString(16).padStart(4, '0') + (app ? 'g2' : 'g1')] = body;
+    }
+    const get = (id, g) => { const x = ef[id + g]; return x ? new Reader(x.b, x.p, x.end) : null; };
+    if (!get('0520', 'g1') && !get('0520', 'g2') && !get('0504', 'g1') && !get('0504', 'g2')) {
+      throw new Error('Fant ikke førerkortdata i filen.');
+    }
+
+    const safe = (name, fn, dflt) => {
+      try { return fn(); } catch (e) { warnings.push(name + ': ' + e.message); return dflt; }
+    };
+
+    const app = safe('Kortapplikasjon', () => { const x = get('0501', 'g1') || get('0501', 'g2'); return x ? x.u8() : 1; }, 1);
+    if (app !== 1) {
+      const n = { 2: 'verkstedkort', 3: 'kontrollkort', 4: 'bedriftskort' }[app] || 'korttype ' + app;
+      warnings.push('Dette er ikke et førerkort (' + n + ').');
+    }
+
+    const driver = safe('Identifikasjon', () => {
+      const x = get('0520', 'g1') || get('0520', 'g2');
+      if (!x) return {};
+      const d = { nation: x.u8(), cardNumber: x.ascii(16), authority: x.text(36) };
+      d.issued = x.time(); d.validFrom = x.time(); d.expires = x.time();
+      d.surname = x.text(36); d.firstNames = x.text(36); d.birth = x.bcdDate();
+      return d;
+    }, {});
+
+    // Samme dag kan ligge i både gen1- og gen2-delen; behold den mest fullstendige.
+    const days = new Map();
+    let newest = null;
+    for (const g of ['g1', 'g2']) {
+      const x = get('0504', g);
+      if (!x) continue;
+      const recs = safe('Aktivitetsdata ' + g, () => parseDailyRecords(x, warnings), []);
+      for (const d of recs) {
+        const old = days.get(d.day);
+        if (!old || d.changes.length > old.changes.length) days.set(d.day, d);
+        if (newest === null || d.day > newest) newest = d.day;
+      }
+    }
+
+    const dayList = [];
+    for (const d of days.values()) dayList.push(cardDaySegments(d, d.day === newest));
+    dayList.sort((a, b) => a.day - b.day);
+
+    const vehicles = both(get, '0505', (x, g2) => {
+      x.skip(2);
+      const out = [], size = g2 ? 48 : 31;
+      while (x.left() >= size) {
+        const y = x.sub(size);
+        const v = { odoBegin: y.odo(), odoEnd: y.odo(), first: y.time(), last: y.time(), reg: y.reg() };
+        if (g2) { y.skip(2); v.vin = y.ascii(17); }
+        if (v.first && v.reg.number) out.push(v);
+      }
+      return out;
+    }, v => v.first + v.reg.number, safe, 'Kjøretøy');
+
+    const places = both(get, '0506', (x, g2) => {
+      x.skip(g2 ? 2 : 1);
+      const out = [], size = g2 ? 21 : 10;
+      while (x.left() >= size) {
+        const y = x.sub(size);
+        const p = { time: y.time(), type: y.u8(), country: y.u8(), region: y.u8(), odo: y.odo() };
+        if (p.time) out.push(p);
+      }
+      return out;
+    }, p => p.time + '/' + p.type, safe, 'Steder');
+
+    const conditions = both(get, '0522', (x, g2) => {
+      if (g2) x.skip(2);
+      const out = [];
+      while (x.left() >= 5) { const c = { time: x.time(), type: x.u8() }; if (c.time && c.type >= 1 && c.type <= 4) out.push(c); }
+      return out;
+    }, c => c.time + '/' + c.type, safe, 'Spesielle forhold');
+
+    const events = [];
+    for (const [id, kind] of [['0502', 'Hendelse'], ['0503', 'Feil']]) {
+      events.push(...both(get, id, x => {
+        const out = [];
+        while (x.left() >= 24) {
+          const e = { kind, code: x.u8(), begin: x.time(), end: x.time(), reg: x.reg() };
+          if (e.begin) out.push(e);
+        }
+        return out;
+      }, e => e.code + '/' + e.begin, safe, kind));
+    }
+
+    return { kind: 'card', warnings, drivers: [{ ...driver, days: dayList, vehicles, places, conditions, events }] };
+  }
+
+  /* Slår sammen gen1- og gen2-utgaven av samme liste. */
+  function both(get, id, fn, key, safe, name) {
+    const m = new Map();
+    for (const g of ['g1', 'g2']) {
+      const x = get(id, g);
+      if (!x) continue;
+      for (const v of safe(name, () => fn(x, g === 'g2'), [])) m.set(key(v), { ...(m.get(key(v)) || {}), ...v });
+    }
+    return [...m.values()].sort((a, b) => (a.time || a.first || a.begin) - (b.time || b.first || b.begin));
+  }
+
+  /* Ringbuffer: følger «forrige lengde» bakover fra nyeste post. */
+  function parseDailyRecords(x, warnings) {
+    x.skip(2);
+    const newest = x.u16();
+    const buf = x.b.slice(x.p, x.end), n = buf.length, out = [];
+    if (!n) return out;
+    const at = i => buf[((i % n) + n) % n];
+    const w = i => at(i) * 256 + at(i + 1);
+    let pos = newest, used = 0, prevDay = Infinity;
+    while (true) {
+      const prevLen = w(pos), len = w(pos + 2);
+      if (len < 12 || len % 2 || used + len > n) {
+        if (used + len <= n && len !== 0) warnings.push('Ugyldig dagspost på kortet; eldre dager er ikke lest.');
+        break;
+      }
+      const secs = w(pos + 4) * 65536 + w(pos + 6);
+      const day = Math.floor(secs / 60);
+      if (secs % 86400 || secs === 0 || day >= prevDay) {
+        warnings.push('Uventet dato i dagspost; eldre dager er ikke lest.');
+        break;
+      }
+      const changes = [];
+      for (let k = 12; k < len; k += 2) changes.push(decodeChange(w(pos + k)));
+      out.push({ day, distance: w(pos + 10), changes });
+      used += len; prevDay = day;
+      if (!prevLen) break;
+      pos = (((pos - prevLen) % n) + n) % n;
+    }
+    return out;
+  }
+
+  function cardDaySegments(d, isNewest) {
+    const segs = [], ch = d.changes.filter(c => c.m < DAY).sort((a, b) => a.m - b.m);
+    for (let i = 0; i < ch.length; i++) {
+      // Siste aktivitet på nyeste dag har ukjent slutt (kortet ble lest av) og tas ikke med.
+      if (i === ch.length - 1 && isNewest) break;
+      const s = d.day + ch[i].m, e = d.day + (i + 1 < ch.length ? ch[i + 1].m : DAY);
+      if (e <= s) continue;
+      const c = ch[i];
+      if (c.out) segs.push({ s, e, t: c.c ? c.t : 'U', manual: c.c, co: false, crew: false });
+      else segs.push({ s, e, t: c.t, manual: false, co: c.co, crew: c.c });
+    }
+    return { day: d.day, distance: d.distance, segs, source: 'kort' };
+  }
+
+  /* ---------- Kjøretøyenhet ---------- */
+
+  function parseVu(bytes) {
+    const warnings = [], days = [], r = new Reader(bytes);
+    const info = {};
+    while (r.left() >= 2) {
+      const start = r.p, sid = r.u8(), trep = r.u8();
+      if (sid !== 0x76) {
+        const next = findNextActivity(bytes, start);
+        warnings.push('Uventet innhold ved byte ' + start + (next < 0 ? '; resten av filen er ikke lest.' : '; hoppet til neste dag. Data kan mangle.'));
+        if (next < 0) break;
+        r.p = next; continue;
+      }
+      try {
+        if (trep === 0x00) r.skip(2);
+        else if (trep === 0x01) overviewG1(r, info);
+        else if (trep === 0x02) days.push(activitiesG1(r));
+        else if (trep === 0x03) { r.skip(r.u8() * 82); r.skip(r.u8() * 83); r.skip(9); r.skip(r.u8() * 31); r.skip(r.u8() * 98); r.skip(128); }
+        else if (trep === 0x04) r.skip(r.u16() * 64 + 128);
+        else if (trep === 0x05) { r.skip(136); r.skip(r.u8() * 167); r.skip(128); }
+        else if (trep === 0x21 || trep === 0x31) overviewG2(readArrays(r), info);
+        else if (trep === 0x22 || trep === 0x32) days.push(activitiesG2(readArrays(r)));
+        else if ([0x23, 0x24, 0x25, 0x33, 0x35].includes(trep)) readArrays(r);
+        else throw new Error('Ukjent datadel 0x' + trep.toString(16));
+      } catch (e) {
+        const next = findNextActivity(bytes, start + 2);
+        warnings.push('Datadel 0x' + trep.toString(16).padStart(2, '0') + ' ved byte ' + start + ': ' + e.message +
+          (next < 0 ? '. Resten av filen er ikke lest.' : '. Hoppet til neste dag. Data kan mangle.'));
+        if (next < 0) break;
+        r.p = next;
+      }
+    }
+    if (!days.length && !info.reg) throw new Error('Fant ingen lesbare data i kjøretøyfilen.');
+    if (!days.length) warnings.push('Filen inneholder ingen aktivitetsdata.');
+    return { kind: 'vu', warnings, vehicle: info, drivers: vuDrivers(days, info) };
+  }
+
+  function findNextActivity(b, from) {
+    for (let i = from; i + 12 < b.length; i++) {
+      if (b[i] !== 0x76) continue;
+      let o;
+      if (b[i + 1] === 0x02) o = i + 2;
+      else if ((b[i + 1] === 0x22 || b[i + 1] === 0x32) && b[i + 3] === 0 && b[i + 4] === 4 && b[i + 5] === 0 && b[i + 6] === 1) o = i + 7;
+      else continue;
+      const t = new Reader(b, o).u32();
+      if (t % 86400 === 0 && t > 1104537600 && t < 2524608000) return i;
+    }
+    return -1;
+  }
+
+  function overviewG1(r, info) {
+    r.skip(388);
+    info.vin = r.ascii(17); info.reg = r.reg(); info.now = r.time();
+    r.skip(8 + 1 + 58);
+    r.skip(r.u8() * 98); r.skip(r.u8() * 31); r.skip(128);
+  }
+
+  function activitiesG1(r) {
+    const d = { day: r.time(), odo: r.odo(), iw: [], changes: [], conditions: [], places: [] };
+    if (d.day === null || d.day % DAY) throw new Error('Ugyldig dato');
+    for (let n = r.u16(); n > 0; n--) d.iw.push(iwRecord(r.sub(129), false));
+    for (let n = r.u16(); n > 0; n--) d.changes.push(decodeChange(r.u16()));
+    for (let n = r.u8(); n > 0; n--) d.places.push(placeRecord(r.sub(28), false));
+    for (let n = r.u16(); n > 0; n--) d.conditions.push({ time: r.time(), type: r.u8() });
+    r.skip(128);
+    return d;
+  }
+
+  /* Gen2: rekke av poster med typekode, avsluttet av signatur (0x08). */
+  function readArrays(r) {
+    const arr = [];
+    while (r.left() >= 5) {
+      const type = r.u8(), size = r.u16(), count = r.u16();
+      const recs = [];
+      for (let i = 0; i < count; i++) recs.push(r.sub(size));
+      arr.push({ type, size, recs });
+      if (type === 0x08) return arr;
+    }
+    throw new Error('Mangler avsluttende signatur');
+  }
+
+  function overviewG2(a, info) {
+    // Rekkefølge: 2 sertifikater, VIN, registreringsnummer, klokkeslett ...
+    if (a[2] && a[2].recs[0]) info.vin = a[2].recs[0].ascii(17);
+    if (a[3] && a[3].recs[0]) info.reg = a[3].size >= 15 ? a[3].recs[0].reg() : { nation: 0, number: a[3].recs[0].text(a[3].size) };
+    if (a[4] && a[4].recs[0]) info.now = a[4].recs[0].time();
+  }
+
+  function activitiesG2(a) {
+    if (a.length < 8 || !a[0].recs[0]) throw new Error('Ufullstendig dagsblokk');
+    const d = { day: a[0].recs[0].time(), odo: null, iw: [], changes: [], conditions: [], places: [] };
+    if (d.day === null || d.day % DAY) throw new Error('Ugyldig dato');
+    if (a[1].recs[0]) d.odo = a[1].recs[0].odo();
+    if (a[2].recs.length && a[2].size < 131) throw new Error('Uventet størrelse på kortpost');
+    d.iw = a[2].recs.map(x => iwRecord(x, true));
+    d.changes = a[3].recs.map(x => decodeChange(x.u16()));
+    d.places = a[4].recs.map(x => placeRecord(x, true));
+    d.conditions = a[6].recs.map(x => ({ time: x.time(), type: x.u8() }));
+    return d;
+  }
+
+  function iwRecord(x, g2) {
+    const w = { surname: x.text(36), firstNames: x.text(36), card: x.fullCard(g2), expires: x.time(), inserted: x.time(), odoIn: x.odo() };
+    w.slot = x.u8(); w.withdrawn = x.time(); w.odoOut = x.odo();
+    return w;
+  }
+
+  function placeRecord(x, g2) {
+    return { card: x.fullCard(g2), time: x.time(), type: x.u8(), country: x.u8(), region: x.u8(), odo: x.odo() };
+  }
+
+  /* Fordeler aktivitetene i hvert kortspor på føreren som hadde kortet i. */
+  function vuDrivers(days, info) {
+    const map = new Map();
+    const newest = Math.max(...days.map(d => d.day));
+    for (const d of days) {
+      let dayEnd = d.day + DAY;
+      if (info.now && info.now < dayEnd) dayEnd = Math.max(d.day, info.now);
+      for (const w of d.iw) {
+        if (w.card.type !== 1 || !w.card.number || !w.inserted) continue;
+        const key = driverKey({ nation: w.card.nation, cardNumber: w.card.number });
+        if (!map.has(key)) {
+          map.set(key, { nation: w.card.nation, cardNumber: w.card.number, surname: w.surname, firstNames: w.firstNames,
+            expires: w.expires, days: new Map(), vehicles: [], places: [], conditions: [], events: [] });
+        }
+        const drv = map.get(key);
+        const from = Math.max(d.day, w.inserted), to = Math.min(dayEnd, w.withdrawn || dayEnd);
+        const co = w.slot === 1;
+        const ch = d.changes.filter(c => c.co === co && c.m < DAY).sort((a, b) => a.m - b.m);
+        if (!drv.days.has(d.day)) drv.days.set(d.day, { day: d.day, distance: null, segs: [], source: 'kjøretøy' });
+        const segs = drv.days.get(d.day).segs;
+        ch.forEach((c, i) => {
+          const s = Math.max(from, d.day + c.m);
+          const e = Math.min(to, d.day + (i + 1 < ch.length ? ch[i + 1].m : DAY));
+          const openEnd = d.day === newest && !info.now && i === ch.length - 1;
+          if (e > s && !c.out && !openEnd) segs.push({ s, e, t: c.t, manual: false, co, crew: c.c });
+        });
+        const seen = drv.vehicles.find(v => v.first === w.inserted);
+        const v = { first: w.inserted, last: w.withdrawn || to, odoBegin: w.odoIn, odoEnd: w.odoOut, reg: info.reg || { nation: 0, number: '?' }, vin: info.vin };
+        if (seen) Object.assign(seen, v); else drv.vehicles.push(v);
+        // Ferge/ute av virkeområdet gjelder kjøretøyet og dermed føreren som satt i.
+        for (const c of d.conditions) {
+          if (c.time && c.time >= from && c.time <= to && !drv.conditions.some(k => k.time === c.time && k.type === c.type)) drv.conditions.push(c);
+        }
+        for (const p of d.places) {
+          if (p.time && driverKey({ nation: p.card.nation, cardNumber: p.card.number }) === key &&
+            !drv.places.some(k => k.time === p.time && k.type === p.type)) drv.places.push(p);
+        }
+      }
+    }
+    return [...map.values()].map(d => ({ ...d, days: [...d.days.values()].sort((a, b) => a.day - b.day) }));
+  }
+
+  /* ---------- Felles ---------- */
+
+  // De 14 første tegnene er føreren; de to siste endres ved nytt kort.
+  function driverKey(d) { return (d.nation || 0) + ':' + (d.cardNumber || '').slice(0, 14); }
+
+  function parse(bytes) {
+    if (!(bytes instanceof Uint8Array)) bytes = new Uint8Array(bytes);
+    if (bytes.length < 10) throw new Error('Filen er tom eller for kort.');
+    return bytes[0] === 0x76 ? parseVu(bytes) : parseCard(bytes);
+  }
+
+  const known = segs => segs.reduce((n, x) => n + (x.t === 'U' ? 0 : x.e - x.s), 0);
+
+  /* Legger data fra en fil inn i en felles førerliste (Map). */
+  function mergeInto(drivers, parsed) {
+    for (const d of parsed.drivers) {
+      const key = driverKey(d);
+      let t = drivers.get(key);
+      if (!t) { t = { key, days: new Map(), vehicles: [], places: [], conditions: [], events: [] }; drivers.set(key, t); }
+      if (parsed.kind === 'card' || !t.surname) {
+        for (const f of ['nation', 'cardNumber', 'surname', 'firstNames', 'birth', 'expires', 'authority']) if (d[f]) t[f] = d[f];
+      }
+      for (const day of d.days) {
+        const list = t.days.get(day.day) || [];
+        list.push(day); t.days.set(day.day, list);
+      }
+      const add = (f, k) => { for (const v of d[f]) if (!t[f].some(o => k(o) === k(v))) t[f].push(v); };
+      add('vehicles', v => v.first + v.reg.number.replace(/\s/g, ''));
+      add('places', p => p.time + '/' + p.type);
+      add('conditions', c => c.time + '/' + c.type);
+      add('events', e => e.kind + e.code + '/' + e.begin);
+      t.vehicles.sort((a, b) => a.first - b.first);
+      t.places.sort((a, b) => a.time - b.time);
+      t.conditions.sort((a, b) => a.time - b.time);
+    }
+    return drivers;
+  }
+
+  /* Lager én sammenhengende tidslinje. Kortdata går foran; kjøretøydata fyller
+     bare hull. Alt som fortsatt mangler, blir 'U' (ukjent). */
+  function timeline(driver) {
+    const all = [];
+    for (const [day, list] of [...driver.days].sort((a, b) => a[0] - b[0])) {
+      const cards = list.filter(d => d.source === 'kort').sort((a, b) => known(b.segs) - known(a.segs));
+      const vus = list.filter(d => d.source !== 'kort');
+      let segs = cards.length ? cards[0].segs.map(s => ({ ...s })) : [];
+      for (const v of vus) segs = fill(segs, v.segs);
+      all.push(...segs);
+    }
+    all.sort((a, b) => a.s - b.s);
+    const out = [];
+    for (const s of all) {
+      const last = out[out.length - 1];
+      if (last && s.s > last.e) out.push({ s: last.e, e: s.s, t: 'U', manual: false, co: false, crew: false });
+      const p = out[out.length - 1];
+      if (p && p.t === s.t && p.manual === s.manual && p.co === s.co && p.crew === s.crew) p.e = Math.max(p.e, s.e);
+      else out.push({ ...s });
+    }
+    while (out.length && out[out.length - 1].t === 'U') out.pop();
+    return out;
+  }
+
+  function fill(base, extra) {
+    const knownSegs = base.filter(s => s.t !== 'U');
+    const added = [];
+    for (const x of extra) {
+      let parts = [{ ...x }];
+      for (const k of knownSegs) {
+        parts = parts.flatMap(p => {
+          if (k.e <= p.s || k.s >= p.e) return [p];
+          const r = [];
+          if (k.s > p.s) r.push({ ...p, e: k.s });
+          if (k.e < p.e) r.push({ ...p, s: k.e });
+          return r;
+        });
+      }
+      added.push(...parts);
+      knownSegs.push(...parts);
+    }
+    return [...base.filter(s => s.t !== 'U'), ...added].sort((a, b) => a.s - b.s);
+  }
+
+  root.DDD = { parse, mergeInto, timeline, driverKey, DAY };
+})(typeof window !== 'undefined' ? window : globalThis);
+</script><script>
+/* Regelmotor for forordning (EF) nr. 561/2006 med endringer i (EU) 2020/1054.
+ * Tid er minutter siden 1970-01-01 UTC. Se LESMEG.md for tolkninger og avgrensninger.
+ */
+(function (root) {
+  'use strict';
+  const H = 60, DAY = 1440, WEEK = 7 * DAY;
+  const LIMITS = {
+    continuous: 4.5 * H, daily: 9 * H, dailyExt: 10 * H, extPerWeek: 2,
+    weekly: 56 * H, fortnight: 90 * H,
+    rest: 11 * H, restReduced: 9 * H, reducedMax: 3, splitFirst: 3 * H,
+    weeklyRest: 45 * H, weeklyReduced: 24 * H, sixDays: 6 * DAY
+  };
+
+  /* Alvorlighetsgrad etter overskridelse (steg i minutter, stigende). */
+  function over(v, si, vsi, msi) { return msi && v >= msi ? 'MSI' : v >= vsi ? 'VSI' : v >= si ? 'SI' : 'MI'; }
+  function under(v, mi, si) { return v >= mi ? 'MI' : v >= si ? 'SI' : 'VSI'; }
+
+  /* ---- Norsk tid: UTC+1, sommertid siste søndag i mars til siste søndag i oktober kl. 01 UTC ---- */
+  function lastSunday(y, m) {
+    const d = new Date(Date.UTC(y, m + 1, 0));
+    return (d.getTime() / 60000) - d.getUTCDay() * DAY + 60;
+  }
+  function offset(t, zone) {
+    if (zone === 'UTC') return 0;
+    const y = new Date(t * 60000).getUTCFullYear();
+    return t >= lastSunday(y, 2) && t < lastSunday(y, 9) ? 120 : 60;
+  }
+  function toUtc(local, zone) {
+    let t = local - offset(local, zone);
+    return local - offset(t, zone);
+  }
+  function dayStart(t, zone) { return toUtc(Math.floor((t + offset(t, zone)) / DAY) * DAY, zone); }
+  function weekStart(t, zone) {
+    const d = Math.floor((t + offset(t, zone)) / DAY); // 1970-01-01 var torsdag
+    return toUtc((d - ((d + 3) % 7)) * DAY, zone);
+  }
+  const nextWeek = (w, zone) => weekStart(w + WEEK + 12 * H, zone);
+
+  /* ---- Forberedelse av tidslinjen ---- */
+  function intervals(conditions, begin, end, dataEnd) {
+    const out = []; let open = null;
+    for (const c of conditions) {
+      if (c.type === begin) { if (open === null) open = c.time; }
+      else if (c.type === end && open !== null) { out.push([open, c.time]); open = null; }
+    }
+    // Uten registrert slutt: gjelder ut UTC-døgnet.
+    if (open !== null) out.push([open, Math.min(dataEnd, (Math.floor(open / DAY) + 1) * DAY)]);
+    return out;
+  }
+
+  function markOut(segs, outs) {
+    let list = segs.map(s => ({ ...s }));
+    for (const [a, b] of outs) {
+      list = list.flatMap(s => {
+        if (s.e <= a || s.s >= b) return [s];
+        const r = [];
+        if (s.s < a) r.push({ ...s, e: a });
+        r.push({ ...s, s: Math.max(a, s.s), e: Math.min(b, s.e), ute: true });
+        if (s.e > b) r.push({ ...s, s: b });
+        return r;
+      });
+    }
+    return list;
+  }
+
+  function analyze(segsIn, conditions, options) {
+    const opt = Object.assign({ zone: 'Europe/Oslo', unknownAsRest: true, international: false, bus: false }, options);
+    const result = { segs: [], periods: [], weeks: [], weeklyRests: [], violations: [], start: null, end: null };
+    if (!segsIn.length) return result;
+    const start = segsIn[0].s, end = segsIn[segsIn.length - 1].e;
+    const cond = [...conditions].sort((a, b) => a.time - b.time);
+    const segs = markOut(segsIn, intervals(cond, 1, 2, end));
+    Object.assign(result, { segs, start, end });
+    const add = v => { result.violations.push(v); return v; };
+
+    const isDrive = s => s.t === 'D' && !s.ute;
+    const isRest = s => s.t === 'R' || (s.t === 'U' && opt.unknownAsRest);
+    // Medfører under kjøring: tilgjengelighet kan telle som pause (ikke hvile).
+    const isBreak = s => isRest(s) || (s.t === 'A' && s.co && s.crew);
+    const sum = (a, b, f) => {
+      let n = 0;
+      for (const s of segs) { if (s.s >= b) break; if (s.e > a && f(s)) n += Math.min(b, s.e) - Math.max(a, s.s); }
+      return n;
+    };
+    const blocksOf = f => {
+      const out = [];
+      for (const s of segs) {
+        if (!f(s)) continue;
+        const l = out[out.length - 1];
+        if (l && l.e === s.s) l.e = s.e; else out.push({ s: s.s, e: s.e });
+      }
+      return out;
+    };
+
+    const rests = mergeFerry(blocksOf(isRest).map(b => ({ ...b, cuts: [], rest: b.e - b.s })), cond);
+    for (const b of rests) b.unknown = sum(b.s, b.e, s => s.t === 'U') > 0;
+
+    continuousDriving();
+    dailyPeriods();
+    weekly();
+    result.violations.sort((a, b) => a.from - b.from);
+    result.rests = rests;
+    return result;
+
+    /* Art. 9: hvile på ferge/tog kan avbrytes inntil to ganger, til sammen høyst én time. */
+    function mergeFerry(blocks, cond) {
+      const ferries = cond.filter(c => c.type === 3).map(c => c.time);
+      if (!ferries.length) return blocks;
+      const out = [];
+      for (let i = 0; i < blocks.length; i++) {
+        let merged = null;
+        for (let k = Math.min(2, blocks.length - 1 - i); k >= 1 && !merged; k--) {
+          const part = blocks.slice(i, i + k + 1);
+          const cuts = [];
+          for (let j = 0; j < k; j++) cuts.push([part[j].e, part[j + 1].s]);
+          const lost = cuts.reduce((n, c) => n + c[1] - c[0], 0);
+          const s = part[0].s, e = part[k].e;
+          if (lost <= 60 && e - s - lost >= LIMITS.rest && ferries.some(f => f >= s - 30 && f <= e)) {
+            merged = { s, e, cuts, rest: e - s - lost, ferry: true }; i += k;
+          }
+        }
+        out.push(merged || blocks[i]);
+      }
+      return out;
+    }
+
+    function restWithin(b, a, z) {
+      const s = Math.max(b.s, a), e = Math.min(b.e, z);
+      if (e <= s) return 0;
+      return e - s - b.cuts.reduce((n, c) => n + Math.max(0, Math.min(e, c[1]) - Math.max(s, c[0])), 0);
+    }
+
+    /* ---- Art. 7: sammenhengende kjøring og pause ---- */
+    function continuousDriving() {
+      const breaks = blocksOf(isBreak);
+      let acc = 0, from = null, exceeded = null, first = 0, i = 0;
+      const close = to => {
+        if (acc > LIMITS.continuous) {
+          add({ rule: 'pause', art: 'Art. 7', sev: over(acc, 5 * H, 6 * H), from, to, at: exceeded, value: acc, limit: LIMITS.continuous,
+            text: 'Kjørt uten tilstrekkelig pause (45 min, eller delt ' + (opt.bus ? 'i to deler på minst 15 min' : '15 + 30 min') + ')' });
+        }
+        acc = 0; from = null; exceeded = null; first = 0;
+      };
+      let lastDrive = start;
+      for (const s of segs) {
+        while (i < breaks.length && breaks[i].s < s.s) {
+          const len = breaks[i].e - breaks[i].s;
+          const done = len >= 45 || (first >= 15 && (opt.bus ? len >= 15 && first + len >= 45 : len >= 30));
+          if (done) close(lastDrive);
+          else if (len >= 15 && acc > 0) first = opt.bus ? Math.max(first, len) : len;
+          i++;
+        }
+        if (isDrive(s)) {
+          if (from === null) from = s.s;
+          if (acc <= LIMITS.continuous && acc + s.e - s.s > LIMITS.continuous) exceeded = s.s + LIMITS.continuous - acc;
+          acc += s.e - s.s; lastDrive = s.e;
+        }
+      }
+      close(lastDrive);
+    }
+
+    /* ---- Art. 6 nr. 1 og art. 8 nr. 2, 4 og 5: daglig kjøring og døgnhvil ---- */
+    function dailyPeriods() {
+      // Hvile helt i starten er avkortet av dataene og antas å være en fullført hvile.
+      let i = rests.findIndex(b => b.s === start || b.rest >= LIMITS.restReduced);
+      if (i < 0) return;
+      let reduced = 0;
+      const extended = new Map();
+      while (true) {
+        const prev = rests[i], T0 = prev.e;
+        if (prev.rest >= LIMITS.weeklyReduced) reduced = 0;
+        if (T0 >= end) break;
+        let r = findEnd(i + 1, T0, DAY), stop = r.block ? r.block.s : end;
+        const crew = isCrew(T0, stop);
+        const window = crew ? 30 * H : DAY;
+        if (crew) { r = findEnd(i + 1, T0, window); stop = r.block ? r.block.s : end; }
+
+        const p = { from: T0, to: stop, crew, drive: sum(T0, stop, isDrive), work: sum(T0, stop, s => s.t === 'W' || (s.t === 'D' && s.ute)),
+          avail: sum(T0, stop, s => s.t === 'A'), restKind: null, rest: null, inWindow: null, open: !r.block };
+        if (r.block) for (const c of r.block.cuts) p.drive += sum(c[0], c[1], isDrive);
+
+        const evaluated = r.block ? r.block.e < end || r.best >= LIMITS.restReduced || T0 + window <= end : T0 + window <= end;
+        if (r.block) p.rest = r.block.rest;
+        if (evaluated) {
+          p.inWindow = r.best;
+          const isWeekly = r.block && r.block.rest >= LIMITS.weeklyReduced;
+          const what = 'innen ' + window / H + ' timer etter forrige hvile';
+          if (r.best >= LIMITS.rest) p.restKind = 'normal';
+          else if (r.best >= LIMITS.restReduced && r.split && !crew) p.restKind = 'delt';
+          else if (r.best >= LIMITS.restReduced && isWeekly) p.restKind = 'ukehvil';
+          else if (r.best >= LIMITS.restReduced && reduced < LIMITS.reducedMax) { p.restKind = 'redusert'; reduced++; }
+          else if (r.best >= LIMITS.restReduced) {
+            p.restKind = 'for kort';
+            add({ rule: 'døgnhvil', art: 'Art. 8 nr. 4', sev: under(r.best, 10 * H, 8.5 * H), from: T0, to: T0 + window, value: r.best, limit: LIMITS.rest,
+              unsure: !!(r.block && r.block.unknown), text: 'Mer enn tre reduserte døgnhviler mellom to ukehviler; 11 timer var påkrevd' });
+          } else {
+            p.restKind = 'for kort';
+            const full = !crew && !isWeekly && reduced >= LIMITS.reducedMax;
+            add({ rule: 'døgnhvil', art: crew ? 'Art. 8 nr. 5' : 'Art. 8 nr. 2', from: T0, to: T0 + window, value: r.best,
+              limit: full ? LIMITS.rest : LIMITS.restReduced, sev: full ? under(r.best, 10 * H, 8.5 * H) : under(r.best, 8 * H, 7 * H),
+              unsure: !!(r.block && r.block.unknown),
+              text: 'For kort døgnhvil ' + what + (crew ? ' (flermannsbetjening)' : '') });
+          }
+        }
+
+        const wk = weekStart(T0, opt.zone), used = extended.get(wk) || 0;
+        if (p.drive > LIMITS.daily) {
+          const allowed = used < LIMITS.extPerWeek;
+          extended.set(wk, used + 1);
+          p.extended = true;
+          if (!allowed) {
+            add({ rule: 'daglig kjøretid', art: 'Art. 6 nr. 1', sev: over(p.drive, 10 * H, 11 * H, 13.5 * H), from: T0, to: stop, value: p.drive, limit: LIMITS.daily,
+              text: 'Over 9 timer kjøring, og de to utvidelsene denne uken er allerede brukt' });
+          } else if (p.drive > LIMITS.dailyExt) {
+            add({ rule: 'daglig kjøretid', art: 'Art. 6 nr. 1', sev: over(p.drive, 11 * H, 12 * H, 15 * H), from: T0, to: stop, value: p.drive, limit: LIMITS.dailyExt,
+              text: 'Daglig kjøretid over 10 timer' });
+          }
+        }
+        result.periods.push(p);
+        if (!r.block) break;
+        i = rests.indexOf(r.block);
+      }
+    }
+
+    /* Finner hvilen som avslutter perioden. Hvile på 7–9 timer avslutter den også,
+       med mindre den er første del av en gyldig delt hvile. */
+    function findEnd(i, T0, window) {
+      let best = 0, split = false;
+      const z = T0 + window;
+      for (let j = i; j < rests.length; j++) {
+        const b = rests[j], within = restWithin(b, T0, z);
+        best = Math.max(best, within);
+        if (b.rest >= LIMITS.restReduced) return { block: b, best, split };
+        if (b.rest >= 7 * H && !rests.slice(j + 1).some(k => k.s < z && restWithin(k, T0, z) >= LIMITS.restReduced)) return { block: b, best, split };
+        if (within >= LIMITS.splitFirst) split = true;
+      }
+      return { block: null, best, split };
+    }
+
+    /* Flermannsbetjening: all kjøring etter første time må ha to førere. */
+    function isCrew(a, z) {
+      const inside = segs.filter(s => s.e > a && s.s < z && s.t !== 'U');
+      return inside.some(s => s.crew && s.t !== 'R') && !inside.some(s => s.t === 'D' && !s.crew && s.e > a + H);
+    }
+
+    /* ---- Art. 6 nr. 2 og 3, art. 8 nr. 6: uke, to uker og ukehvil ---- */
+    function weekly() {
+      const zone = opt.zone, weeks = result.weeks;
+      for (let w = weekStart(start, zone); w < end; w = nextWeek(w, zone)) {
+        const z = nextWeek(w, zone);
+        weeks.push({ from: w, to: z, complete: w >= start && z <= end, drive: sum(w, z, isDrive),
+          work: sum(w, z, s => s.t === 'W' || (s.t === 'D' && s.ute)), avail: sum(w, z, s => s.t === 'A'), regular: false, reduced: null, uncertain: false });
+      }
+      weeks.forEach((w, k) => {
+        if (w.drive > LIMITS.weekly) {
+          add({ rule: 'ukentlig kjøretid', art: 'Art. 6 nr. 2', sev: over(w.drive, 60 * H, 65 * H, 70 * H), from: w.from, to: w.to, value: w.drive, limit: LIMITS.weekly, text: 'Ukentlig kjøretid over 56 timer' });
+        }
+        if (!k) return;
+        w.fortnight = w.drive + weeks[k - 1].drive;
+        if (w.fortnight > LIMITS.fortnight) {
+          add({ rule: 'to ukers kjøretid', art: 'Art. 6 nr. 3', sev: over(w.fortnight, 100 * H, 105 * H, 112.5 * H), from: weeks[k - 1].from, to: w.to, value: w.fortnight, limit: LIMITS.fortnight, text: 'Samlet kjøretid over 90 timer i to uker på rad' });
+        }
+      });
+
+      const wr = rests.filter(b => b.rest >= LIMITS.weeklyReduced);
+      result.weeklyRests = wr.map(b => ({ from: b.s, to: b.e, rest: b.rest, regular: b.rest >= LIMITS.weeklyRest, unknown: b.unknown, block: b }));
+
+      // Seks 24-timersperioder. Hvile helt i starten av dataene kan ha vært en ukehvil.
+      const six = (from, to, openEnd) => {
+        const x = to - from - LIMITS.sixDays;
+        if (x > 0) add({ rule: 'ukehvil', art: 'Art. 8 nr. 6', sev: over(x, 3 * H, 12 * H), from, to, value: to - from, limit: LIMITS.sixDays,
+          text: openEnd ? 'Ingen ukehvil påbegynt innen seks 24-timersperioder (fortsatt uten ved slutten av dataene)' : 'Ukehvil startet senere enn seks 24-timersperioder etter forrige ukehvil' });
+      };
+      let ref = rests.length && rests[0].s === start ? rests[0].e : start;
+      for (const b of wr) { if (b.s > ref) six(ref, b.s); ref = b.e; }
+      if (ref < end) {
+        const last = rests[rests.length - 1];
+        const ongoing = last && last.e === end ? last.s : end;
+        six(ref, ongoing, true);
+      }
+
+      // Knytt hviler til uker. En hvil over ukeskiftet kan telles i én av ukene.
+      const overlap = (b, w) => Math.min(b.e, w.to) - Math.max(b.s, w.from);
+      for (const r of result.weeklyRests.filter(x => x.regular)) {
+        const touched = weeks.filter(w => overlap(r.block, w) > 0);
+        const full = touched.filter(w => overlap(r.block, w) >= LIMITS.weeklyRest);
+        if (full.length) full.forEach(w => { w.regular = true; });
+        else (touched.find(w => !w.regular) || touched[0]).regular = true;
+      }
+      for (const r of result.weeklyRests.filter(x => !x.regular)) {
+        const touched = weeks.filter(w => overlap(r.block, w) > 0);
+        if (r.from === start || r.to === end) { touched.forEach(w => { w.uncertain = true; }); r.truncated = true; continue; }
+        const w = touched.find(x => !x.regular && !x.reduced);
+        if (w) { w.reduced = r; r.week = w; }
+      }
+
+      const okay = w => w.regular || w.uncertain || !w.complete;
+      const flag = (list, text) => {
+        const best = Math.max(0, ...list.map(w => (w.reduced ? w.reduced.rest : 0)));
+        add({ rule: 'ukehvil', art: 'Art. 8 nr. 6', sev: under(best, 42 * H, 36 * H), from: list[0].from, to: list[list.length - 1].to, value: best, limit: LIMITS.weeklyRest, text });
+      };
+      const maxRun = opt.international ? 2 : 1;
+      let run = 0;
+      weeks.forEach((w, k) => {
+        run = okay(w) ? 0 : run + 1;
+        if (run > maxRun) flag(weeks.slice(k - maxRun, k + 1), 'Ingen normal ukehvil (45 t) i ' + (maxRun === 1 ? 'to uker' : 'tre uker') + ' på rad');
+        else if (opt.international && k >= 3) {
+          const four = weeks.slice(k - 3, k + 1);
+          if (four.filter(okay).length < 2) flag(four, 'Færre enn to normale ukehviler i en periode på fire uker');
+        }
+      });
+
+      // Art. 8 nr. 6: kompensasjon samlet, sammen med en annen hvile på minst 9 timer, innen utgangen av tredje uke etter.
+      const spent = new Map();
+      for (const r of result.weeklyRests) {
+        if (r.regular || !r.week) continue;
+        let deadline = r.week.to;
+        for (let k = 0; k < 3; k++) deadline = nextWeek(deadline, zone);
+        const need = LIMITS.weeklyRest - r.rest;
+        const match = rests.find(b => {
+          if (b.s < r.to) return false;
+          const own = result.weeklyRests.find(x => x.block === b);
+          const base = own && own.regular ? LIMITS.weeklyRest : own && own.week ? Infinity : LIMITS.restReduced;
+          const free = b.rest - base - (spent.get(b) || 0);
+          return free >= need && b.s + need <= deadline;
+        });
+        r.need = need; r.deadline = deadline;
+        if (match) { spent.set(match, (spent.get(match) || 0) + need); r.comp = 'funnet'; r.compAt = match.s; }
+        else if (deadline > end) r.comp = 'gjenstår';
+        else {
+          r.comp = 'mangler';
+          add({ rule: 'kompensasjon', art: 'Art. 8 nr. 6', sev: 'OBS', from: r.from, to: deadline, value: 0, limit: need, text: 'Fant ingen samlet kompensasjon for redusert ukehvil innen fristen' });
+        }
+      }
+      for (const r of result.weeklyRests) { delete r.block; delete r.week; }
+    }
+  }
+
+  root.Regler = { analyze, LIMITS, offset, toUtc, dayStart, weekStart, nextWeek };
+})(typeof window !== 'undefined' ? window : globalThis);
+</script><script>
+/* Lager syntetiske kortfiler i DDD-format, til demo og tester. Usignert og uten ekte data. */
+(function (root) {
+  'use strict';
+  const DAY = 1440;
+  const CODE = { R: 0, A: 1, W: 2, D: 3 };
+
+  class Writer {
+    constructor() { this.a = []; }
+    u8(v) { this.a.push(v & 255); return this; }
+    u16(v) { return this.u8(v >> 8).u8(v); }
+    u24(v) { return this.u8(v >> 16).u16(v); }
+    u32(v) { return this.u16(Math.floor(v / 65536)).u16(v % 65536); }
+    time(min) { return this.u32(min ? min * 60 : 0); }
+    ascii(s, n) { for (let i = 0; i < n; i++) this.u8(i < s.length ? s.charCodeAt(i) : 32); return this; }
+    text(s, n) { return this.u8(1).ascii(s, n - 1); }
+    fill(n, v = 0) { for (let i = 0; i < n; i++) this.u8(v); return this; }
+    raw(b) { for (const x of b) this.u8(x); return this; }
+    bytes() { return new Uint8Array(this.a); }
+  }
+
+  const change = c => (c.co ? 0x8000 : 0) | (c.t === 'U' ? 0x2000 : (c.manual ? 0x6000 : 0) | (c.crew ? 0x4000 : 0)) |
+    ((CODE[c.t] || 0) << 11) | c.m;
+
+  /* log: [{at, t, crew, co, manual}] stigende. Gir én liste endringer per døgn. */
+  function daily(log) {
+    const days = new Map();
+    const first = Math.floor(log[0].at / DAY), last = Math.floor(log[log.length - 1].at / DAY);
+    let state = { t: 'U' }, i = 0;
+    for (let d = first; d <= last; d++) {
+      const list = [{ ...state, m: 0 }];
+      while (i < log.length && log[i].at < (d + 1) * DAY) {
+        const c = { ...log[i], m: log[i].at - d * DAY };
+        if (c.m === 0) list[0] = c; else list.push(c);
+        state = log[i++];
+      }
+      days.set(d * DAY, list);
+    }
+    return days;
+  }
+
+  /* offset: startposisjon i ringbufferen, for å kunne teste rundgang. */
+  function cardFile(log, o = {}) {
+    const w = new Writer();
+    const ef = (fid, body) => { w.u16(fid).u8(0).u16(body.a.length).raw(body.a); w.u16(fid).u8(1).u16(128).fill(128); };
+    ef(0x0501, new Writer().u8(1).u16(0).u8(6).u8(6).u16(13776).u16(200).u8(112));
+    ef(0x0520, new Writer().u8(0x25).ascii(o.card || 'DEMO000000000100', 16).text('Demo', 36).time(o.issued || 29000000).time(29000000).time(31600000)
+      .text(o.surname || 'Demosen', 36).text(o.first || 'Kari', 36).raw([0x19, 0x85, 0x05, 0x17]).ascii('no', 2));
+
+    const size = o.size || 13776, buf = new Uint8Array(size);
+    let pos = o.offset || 0, prev = 0, newest = pos, n = 0;
+    for (const [day, list] of daily(log)) {
+      const r = new Writer().u16(prev).u16(12 + 2 * list.length).time(day).u16(n++).u16(o.km || 480);
+      list.forEach(c => r.u16(change(c)));
+      newest = pos;
+      r.a.forEach((b, k) => { buf[(pos + k) % size] = b; });
+      pos = (pos + r.a.length) % size; prev = r.a.length;
+    }
+    ef(0x0504, new Writer().u16(o.offset || 0).u16(newest).raw(buf));
+
+    const v = new Writer().u16(0);
+    (o.vehicles || []).forEach(x => v.u24(x.a).u24(x.b).time(x.first).time(x.last).u8(0x25).text(x.reg, 14).u16(0));
+    ef(0x0505, v);
+    const p = new Writer().u8(0);
+    (o.places || []).forEach(x => p.time(x.time).u8(x.type).u8(0x25).u8(0).u24(x.odo || 0));
+    ef(0x0506, p);
+    const e = new Writer();
+    (o.events || []).forEach(x => e.u8(x.code).time(x.begin).time(x.end).u8(0x25).text(x.reg, 14));
+    ef(0x0502, e);
+    const c = new Writer();
+    (o.conditions || []).forEach(x => c.time(x.time).u8(x.type));
+    ef(0x0522, c.fill(280 - c.a.length));
+    return w.bytes();
+  }
+
+  /* Bygger logg av skift: {start, plan: [[type, minutter], ...]}; kortet tas ut mellom skiftene. */
+  function shifts(list) {
+    const log = [];
+    for (const s of list) {
+      let t = s.start;
+      for (const [type, len, extra] of s.plan) { log.push({ at: t, t: type, ...(extra || {}) }); t += len; }
+      log.push({ at: t, t: 'U' });
+    }
+    return log;
+  }
+
+  function demoFile() {
+    const base = Date.UTC(2026, 9, 5) / 60000; // mandag 5. oktober 2026
+    const normal = [['W', 25], ['D', 130], ['W', 35], ['D', 125], ['R', 45], ['D', 140], ['R', 20], ['D', 100], ['W', 30]];
+    const long = [['W', 15], ['D', 255], ['R', 45], ['D', 240], ['R', 45], ['D', 95], ['W', 20]];
+    const noBreak = [['W', 20], ['D', 180], ['R', 20], ['D', 145], ['W', 25], ['R', 45], ['D', 120], ['W', 20]];
+    const split = [['W', 20], ['D', 140], ['R', 15], ['D', 125], ['R', 30], ['D', 180], ['W', 40]];
+    const late = [['W', 30], ['D', 200], ['R', 45], ['D', 180], ['A', 210], ['R', 30], ['D', 130], ['W', 60]];
+    const tooLong = [['W', 15], ['D', 265], ['R', 45], ['D', 265], ['R', 45], ['D', 110], ['W', 15]];
+    const at = (d, h, plan) => ({ start: base + d * DAY + h * 60, plan });
+    const list = [
+      at(0, 4, normal), at(1, 4, long), at(2, 5, split), at(3, 4, late), at(4, 4.5, normal),
+      at(7, 4, normal), at(8, 4, noBreak), at(9, 4, late), at(10, 4, tooLong), at(11, 5, split), at(12, 5, [['W', 30], ['D', 200], ['W', 40]]),
+      at(14, 3, normal), at(15, 4, late), at(16, 1.5, split), at(17, 3, long), at(18, 4, normal),
+      at(21, 5, normal), at(22, 5, split), at(23, 5, long), at(24, 5, normal), at(25, 5, split), at(28, 5, normal)
+    ];
+    let odo = 214300;
+    const vehicles = list.map((s, i) => {
+      const len = s.plan.reduce((n, x) => n + x[1], 0), a = odo; odo += 480;
+      return { a, b: odo, first: s.start, last: s.start + len, reg: i % 5 === 3 ? 'DE 20002' : 'DE 10001' };
+    });
+    const places = vehicles.flatMap(v => [{ time: v.first, type: 0, odo: v.a }, { time: v.last, type: 1, odo: v.b }]);
+    return cardFile(shifts(list), { vehicles, places, offset: 13000, events: [{ code: 8, begin: base + 8 * DAY + 600, end: base + 8 * DAY + 604, reg: 'DE 10001' }] });
+  }
+
+  root.Demo = { Writer, change, daily, cardFile, shifts, demoFile };
+})(typeof window !== 'undefined' ? window : globalThis);
+</script>
+<script>
+'use strict';
+const lines = []; let failed = 0, n = 0;
+function test(name, fn) { n++; try { fn(); lines.push('OK    ' + name); } catch (e) { failed++; lines.push('FEIL  ' + name + ': ' + e.message); } }
+function eq(a, b, m = '') { const x = JSON.stringify(a), y = JSON.stringify(b); if (x !== y) throw new Error(m + ' fikk ' + x + ', ventet ' + y); }
+
+const H = 60, DAY = 1440, MON = Date.UTC(2026, 5, 1) / 60000; // mandag 1. juni 2026
+/* Lager tidslinje fra [type, minutter, tillegg]. Starter kl. 00 UTC mandag. */
+function line(plan, t = MON) { return plan.map(([type, len, x]) => { const s = { s: t, e: t + len, t: type, co: false, crew: false, manual: false, ...x }; t += len; return s; }); }
+function run(plan, opt = {}, cond = []) { return Regler.analyze(line(plan), cond.map(c => ({ time: MON + c[0], type: c[1] })), { zone: 'UTC', ...opt }); }
+const found = (r, rule) => r.violations.filter(v => v.rule === rule).map(v => [v.sev, v.value]);
+/* Døgn med gitt kjøring (lovlige pauser) og resten hvile. */
+function day(drive, start = 6 * H) {
+  const p = [['R', start]]; let left = drive, used = start;
+  while (left > 0) { const d = Math.min(270, left); p.push(['D', d]); used += d; left -= d; if (left > 0) { p.push(['R', 45]); used += 45; } }
+  p.push(['R', DAY - used]); return p;
+}
+const days = a => a.flatMap(d => (d === 0 ? [['R', DAY]] : day(d)));
+
+/* ---- Pause ---- */
+test('ukestart 1. juni 2026 er mandag', () => eq(Regler.weekStart(MON + 100, 'UTC'), MON));
+test('4:30 kjøring er lovlig', () => eq(found(run([['R', 600], ['D', 270], ['R', 45], ['D', 200], ['R', 700]]), 'pause'), []));
+test('4:31 uten pause er brudd', () => eq(found(run([['R', 600], ['D', 271], ['R', 45]]), 'pause'), [['MI', 271]]));
+test('delt pause 15 + 30 godtas', () => eq(found(run([['R', 600], ['D', 120], ['R', 15], ['D', 150], ['R', 30], ['D', 270], ['R', 700]]), 'pause'), []));
+test('delt pause 30 + 15 godtas ikke', () => eq(found(run([['R', 600], ['D', 120], ['R', 30], ['D', 150], ['R', 15], ['D', 60], ['R', 700]]), 'pause'), [['SI', 330]]));
+test('15 + 15 gir ikke pause', () => eq(found(run([['R', 600], ['D', 120], ['R', 15], ['D', 150], ['R', 15], ['D', 95], ['R', 700]]), 'pause'), [['VSI', 365]]));
+test('turbuss: 20 + 25 godtas', () => eq(found(run([['R', 600], ['D', 120], ['R', 20], ['D', 150], ['R', 25], ['D', 95], ['R', 700]], { bus: true }), 'pause'), []));
+test('annet arbeid er ikke pause', () => eq(found(run([['R', 600], ['D', 200], ['W', 60], ['D', 100], ['R', 700]]), 'pause'), [['SI', 300]]));
+test('medførers tilgjengelighet er pause', () => eq(found(run([['R', 600], ['D', 200, { crew: true }], ['A', 45, { crew: true, co: true }], ['D', 200, { crew: true }], ['R', 700]]), 'pause'), []));
+test('kjøring ute av virkeområdet teller ikke', () => eq(found(run([['R', 600], ['D', 300], ['R', 700]], {}, [[600, 1], [900, 2]]), 'pause'), []));
+
+/* ---- Daglig kjøring ---- */
+test('10 timer to ganger i uken er lovlig', () => eq(found(run(days([600, 600, 540, 0])), 'daglig kjøretid'), []));
+test('tredje utvidelse er brudd', () => eq(found(run(days([600, 600, 570, 0])), 'daglig kjøretid'), [['MI', 570]]));
+test('10:30 er brudd på 10-timersgrensen', () => eq(found(run(days([630, 0])), 'daglig kjøretid'), [['MI', 630]]));
+
+/* ---- Døgnhvil ---- */
+const shift = (work, rest) => [['W', work], ['R', rest]];
+test('11 timer hvile er normal', () => { const r = run([['R', 600], ...shift(780, 660), ...shift(600, 900)]); eq(found(r, 'døgnhvil'), []); eq(r.periods[0].restKind, 'normal'); });
+test('9 timer hvile er redusert', () => eq(run([['R', 600], ...shift(900, 540), ...shift(600, 900)]).periods[0].restKind, 'redusert'));
+test('fjerde reduserte hvile er brudd', () => { const s = shift(900, 540); eq(found(run([['R', 600], ...s, ...s, ...s, ...s, ...shift(600, 900)]), 'døgnhvil'), [['SI', 540]]); });
+test('ukehvil nullstiller reduserte hviler', () => { const s = shift(900, 540); eq(found(run([['R', 600], ...s, ...s, ...s, ['W', 600], ['R', 1500], ...s, ...shift(600, 900)]), 'døgnhvil'), []); });
+test('lang hvile som starter for sent er brudd', () => eq(found(run([['R', 600], ...shift(960, 720), ...shift(600, 900)]), 'døgnhvil'), [['MI', 480]]));
+test('hvile på 7,5 timer avslutter perioden', () => { const r = run([['R', 600], ...shift(600, 450), ...shift(600, 900)]); eq(found(r, 'døgnhvil'), [['SI', 450]]); eq(r.periods.length, 2); });
+test('delt døgnhvil 3 + 9', () => { const r = run([['R', 600], ['W', 300], ['R', 180], ['W', 420], ['R', 540], ...shift(600, 900)]); eq(found(r, 'døgnhvil'), []); eq(r.periods[0].restKind, 'delt'); });
+test('delt døgnhvil 8 + 9 regnes som én periode', () => { const r = run([['R', 600], ['W', 200], ['R', 480], ['W', 200], ['R', 540], ...shift(600, 900)]); eq(r.periods[0].restKind, 'delt'); eq(found(r, 'døgnhvil'), []); });
+test('to førere: 9 timer innen 30 timer', () => { const c = { crew: true }; const r = run([['R', 600], ['D', 270, c], ['A', 270, { crew: true, co: true }], ['D', 200, c], ['A', 460, { crew: true, co: true }], ['R', 600], ...shift(600, 900)]); eq(r.periods[0].crew, true); eq(found(r, 'døgnhvil'), []); });
+test('samme skift med én fører er brudd', () => eq(found(run([['R', 600], ['D', 270], ['A', 270], ['D', 200], ['A', 460], ['R', 600], ...shift(600, 900)]), 'døgnhvil'), [['VSI', 240]]));
+test('fergehvile kan avbrytes', () => { const p = [['R', 600], ['W', 600], ['R', 120], ['D', 20], ['R', 580], ...shift(600, 900)]; eq(run(p, {}, [[1200, 3]]).periods[0].rest, 700); eq(run(p, {}, [[1200, 3]]).periods[0].drive, 20); });
+test('uten registrering: hvile kan slås av', () => { const p = [['R', 600], ['W', 600], ['U', 840], ...shift(600, 900)]; eq(found(run(p), 'døgnhvil'), []); eq(found(run(p, { unknownAsRest: false }), 'døgnhvil').length, 1); });
+
+/* ---- Uke ---- */
+test('56 timer er lovlig, 57 er brudd', () => {
+  eq(found(run(days([600, 600, 540, 540, 540, 540, 0])), 'ukentlig kjøretid'), []);
+  eq(found(run(days([600, 600, 600, 540, 540, 540, 0])), 'ukentlig kjøretid'), [['MI', 3420]]);
+});
+test('over 90 timer på to uker', () => eq(found(run(days([540, 540, 540, 540, 540, 0, 0, 540, 540, 540, 540, 570, 0, 0])), 'to ukers kjøretid'), [['MI', 5430]]));
+test('normale helger gir ingen ukehvilbrudd', () => { const w = [480, 480, 480, 480, 480, 0, 0]; eq(run(days([...w, ...w, ...w])).violations, []); });
+const REDUCED = [480, 480, 480, 480, 480, 480, 0]; // 6:00–14:45 lørdag -> 39:15 hvile
+test('to reduserte ukehviler på rad', () => { const r = run(days([480, 480, 480, 480, 480, 0, 0, ...REDUCED, ...REDUCED, 480])); eq(found(r, 'ukehvil'), [['SI', 2355]]); });
+test('internasjonal gods tillater to reduserte på rad', () => { const N = [480, 480, 480, 480, 480, 0, 0]; eq(found(run(days([...N, ...REDUCED, ...REDUCED, ...N, 480]), { international: true }), 'ukehvil'), []); });
+test('internasjonal gods: tre på rad er brudd', () => { const N = [480, 480, 480, 480, 480, 0, 0]; eq(found(run(days([...N, ...REDUCED, ...REDUCED, ...REDUCED, ...N, 480]), { international: true }), 'ukehvil').length > 0, true); });
+test('mer enn seks døgn uten ukehvil', () => eq(found(run(days([0, 480, 480, 480, 480, 480, 480, 480, 0, 0])), 'ukehvil').length, 1));
+test('kompensasjon finnes i forlenget helg', () => { const N = [480, 480, 480, 480, 480, 0, 0]; const r = run(days([...N, ...REDUCED, ...N, 480])); eq(r.weeklyRests.filter(x => !x.regular).map(x => x.comp), ['funnet']); });
+test('manglende kompensasjon varsles etter fristen', () => { // korte netter (9:00–9:30) og knappe helger
+  const wk = [];
+  const long = () => [['R', 180], ['W', 870], ['R', 390]]; // 03:00–17:30, 9:30 hvile
+  const week = red => { for (let i = 0; i < 5; i++) wk.push(...long()); if (red) wk.push(['R', 180], ['W', 870], ['R', 390 + DAY]); else wk.push(['R', 540], ['W', 60], ['R', 840], ['R', DAY]); };
+  week(false); for (let i = 0; i < 5; i++) week(true);
+  const r = run(wk); eq(found(r, 'kompensasjon').length > 0, true);
+});
+
+/* ---- Tid ---- */
+test('sommertid 2026', () => { const t = Date.UTC(2026, 2, 29, 1) / 60000; eq([Regler.offset(t - 1), Regler.offset(t)], [60, 120]); const h = Date.UTC(2026, 9, 25, 1) / 60000; eq([Regler.offset(h - 1), Regler.offset(h)], [120, 60]); });
+test('uke med vintertid er 169 timer', () => { const w = Regler.weekStart(Date.UTC(2026, 9, 21) / 60000); eq(Regler.nextWeek(w) - w, 169 * 60); });
+
+/* ---- Kortfil ---- */
+const LOG = Demo.shifts([
+  { start: MON + 300, plan: [['W', 20], ['D', 200], ['R', 45], ['D', 100]] },
+  { start: MON + DAY + 300, plan: [['W', 30, { manual: true }], ['D', 60, { crew: true }], ['A', 60, { crew: true, co: true }]] }]);
+const flat = s => s.filter(x => x.t !== 'U').map(x => [x.t, x.s - MON, x.e - MON, x.manual, x.co, x.crew]);
+const WANT = [['W', 300, 320, false, false, false], ['D', 320, 520, false, false, false], ['R', 520, 565, false, false, false], ['D', 565, 665, false, false, false],
+  ['W', DAY + 300, DAY + 330, true, false, false], ['D', DAY + 330, DAY + 390, false, false, true], ['A', DAY + 390, DAY + 450, false, true, true]];
+const load = (...files) => { const m = new Map(); files.forEach(f => DDD.mergeInto(m, DDD.parse(f))); return m; };
+for (const offset of [0, 13765, 13770, 13775]) {
+  test('kortfil leses, ringbuffer fra ' + offset, () => {
+    const p = DDD.parse(Demo.cardFile(LOG, { offset, surname: 'Bjørnsåsen' })); eq(p.warnings, []); eq(p.drivers[0].surname, 'Bjørnsåsen'); eq(p.drivers[0].birth, '1985-05-17');
+    eq(flat(DDD.timeline([...load(Demo.cardFile(LOG, { offset })).values()][0])), WANT);
+  });
+}
+test('to avlesninger av samme kort slås sammen', () => {
+  const early = Demo.cardFile(LOG.slice(0, 3)), late = Demo.cardFile(LOG, { card: 'DEMO000000000111' });
+  for (const f of [[early, late], [late, early]]) { const m = load(...f); eq(m.size, 1); eq(flat(DDD.timeline([...m.values()][0])), WANT); }
+});
+test('avkortet kortfil gir varsel', () => eq(DDD.parse(Demo.cardFile(LOG).slice(0, 5000)).warnings.length > 0, true));
+test('tilfeldige bytes avvises', () => { for (let k = 0; k < 200; k++) { const b = crypto.getRandomValues(new Uint8Array(3000)); if (k % 2) b[0] = 0x76; let ok = true; try { DDD.parse(b); } catch (e) { ok = !(e instanceof Error) || e instanceof TypeError || e instanceof RangeError ? false : true; } eq(ok, true); } });
+
+/* ---- Kjøretøyfiler ---- */
+const W = () => new Demo.Writer();
+const CHANGES = [{ t: 'U', m: 0 }, { t: 'U', m: 0, co: true }, { t: 'W', m: 300 }, { t: 'D', m: 320, crew: true }, { t: 'A', m: 320, co: true, crew: true }, { t: 'R', m: 520 }, { t: 'U', m: 700 }, { t: 'U', m: 530, co: true }];
+function iw(card, name, slot, a, b, g2) {
+  const w = W().text(name, 36).text('Test', 36).u8(1).u8(0x25).ascii(card, 16); if (g2) w.u8(2);
+  w.time(31600000).time(a).u24(1000).u8(slot).time(b).u24(1200).u8(0x25).text('AB 1', 14).time(a); if (g2) w.u8(2);
+  return w.u8(0);
+}
+const IWS = g2 => [iw('DEMO000000000100', 'Demosen', 0, MON + 300, MON + 700, g2), iw('TEST222222222200', 'Medfører', 1, MON + 310, MON + 530, g2)];
+function vuG1() {
+  const w = W().u8(0x76).u8(1).fill(388).ascii('VIN00000000000001', 17).u8(0x25).text('AB 12345', 14).time(MON + 2 * DAY).fill(8).u8(0).fill(58).u8(1).fill(98).u8(1).fill(31).fill(128);
+  w.u8(0x76).u8(2).time(MON).u24(1200).u16(2); IWS(false).forEach(x => w.raw(x.a));
+  w.u16(CHANGES.length); CHANGES.forEach(c => w.u16(Demo.change(c)));
+  w.u8(1).u8(1).u8(0x25).ascii('DEMO000000000100', 16).time(MON + 300).u8(0).u8(0x25).u8(0).u24(1000);
+  w.u16(1).time(MON + 400).u8(3).fill(128);
+  w.u8(0x76).u8(3).u8(1).fill(82).u8(1).fill(83).fill(9).u8(1).fill(31).u8(0).fill(128);
+  w.u8(0x76).u8(4).u16(2).fill(128).fill(128); w.u8(0x76).u8(5).fill(136).u8(1).fill(167).fill(128);
+  return w.bytes();
+}
+function vuG2(trep) {
+  const w = W(); const arr = (type, size, recs) => { w.u8(type).u16(size).u16(recs.length); recs.forEach(r => w.raw(r.a)); };
+  w.u8(0x76).u8(trep - 1); arr(4, 200, [W().fill(200)]); arr(4, 200, [W().fill(200)]); arr(10, 17, [W().ascii('VIN00000000000001', 17)]);
+  if (trep === 0x32) arr(11, 15, [W().u8(0x25).text('AB 12345', 14)]); else arr(11, 14, [W().text('AB 12345', 14)]);
+  arr(3, 4, [W().time(MON + 2 * DAY)]); arr(12, 8, []); arr(8, 64, [W().fill(64)]);
+  w.u8(0x76).u8(trep); arr(6, 4, [W().time(MON)]); arr(5, 3, [W().u24(1200)]); arr(13, 131, IWS(true)); arr(1, 2, CHANGES.map(c => W().u16(Demo.change(c))));
+  arr(28, 41, []); arr(22, 58, []); arr(9, 5, [W().time(MON + 400).u8(3)]); if (trep === 0x32) { arr(34, 55, []); arr(35, 58, []); } arr(8, 64, [W().fill(64)]);
+  return w.bytes();
+}
+for (const [name, file] of [['gen1', vuG1()], ['gen2', vuG2(0x22)], ['gen2v2', vuG2(0x32)]]) {
+  test('kjøretøyfil ' + name, () => {
+    const p = DDD.parse(file); eq(p.warnings, []); eq(p.vehicle.reg.number, 'AB 12345'); eq(p.drivers.length, 2);
+    const segs = [...load(file).values()].map(d => flat(DDD.timeline(d)));
+    eq(segs[0], [['W', 300, 320, false, false, false], ['D', 320, 520, false, false, true], ['R', 520, 700, false, false, false]]);
+    eq(segs[1], [['A', 320, 530, false, true, true]]);
+    eq(p.drivers[0].conditions.length, 1);
+  });
+}
+test('kjøretøydata fyller hull i kortdata', () => {
+  const m = load(vuG1(), Demo.cardFile(LOG.slice(5))); eq(m.size, 2);
+  const s = flat(DDD.timeline(m.get('37:DEMO0000000001'))); eq(s.length, 6); eq(s[0], ['W', 300, 320, false, false, false]);
+});
+test('eksempelfilen gir forventede bruddtyper', () => {
+  const d = [...load(Demo.demoFile()).values()][0]; const r = Regler.analyze(DDD.timeline(d), d.conditions);
+  lines.push('      ' + r.violations.map(v => v.rule + ' ' + v.sev + ' ' + v.value).join(' | '));
+  eq(['pause', 'døgnhvil', 'daglig kjøretid'].every(x => r.violations.some(v => v.rule === x)), true);
+});
+document.getElementById('out').textContent = `${n - failed} av ${n} bestått\n\n` + lines.join('\n');
+document.title = failed ? failed + ' feil' : 'Alle bestått';
+</script></body></html>
