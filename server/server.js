@@ -95,17 +95,19 @@ const homePage = u => html('Startside', `${topBar(u)}<main class="page"><h1>Hva 
 <a class="card tile" href="/prising"><svg viewBox="0 0 44 44" aria-hidden="true"><rect x="7" y="3" width="30" height="38" rx="4" fill="none" stroke="#2370cd" stroke-width="3"/><path d="M13 10h18v7H13z" fill="#2370cd"/><path d="M13 23h4v4h-4zM20 23h4v4h-4zM27 23h4v4h-4zM13 31h4v4h-4zM20 31h4v4h-4zM27 31h4v4h-4z" fill="#8a939e"/></svg><h2>Prising</h2><p class="muted">Regn ut pris på et oppdrag.</p></a>
 </div></main>`);
 
-const RATES = { dogn: ['Sjåfør, kr per døgn', 100_000], km: ['Bil, kr per km', 1000], fortjeneste: ['Fortjeneste, % av prisen', 90] };
+const RATES = { dogn: ['Sjåfør, kr per døgn', 100_000], km: ['Bil, kr per km', 1000], farlig: ['Farlig gods, kr per avsender', 100_000], fortjeneste: ['Fortjeneste, % av prisen', 90] };
 const nok = n => n.toLocaleString('nb-NO', { maximumFractionDigits: 2 });
 const pricePage = (u, r, error = '', ok = '') => html('Prising', `${topBar(u)}<main class="page"><h1>Prising</h1>${note('err', error)}${note('ok', ok)}
-<div class="cols"><form class="card" id="tur" data-dogn="${r.dogn}" data-km="${r.km}" data-fortjeneste="${r.fortjeneste}" autocomplete="off"><h2>Oppdraget</h2>
+<div class="cols"><form class="card" id="tur" data-dogn="${r.dogn}" data-km="${r.km}" data-farlig="${r.farlig}" data-fortjeneste="${r.fortjeneste}" autocomplete="off"><h2>Oppdraget</h2>
 <label for="dogn">Antall døgn</label><input id="dogn" type="number" min="0" step="0.5" value="1">
 <label for="km">Kilometer</label><input id="km" type="number" min="0" step="any" value="0">
-<label for="bom">Bom og ferge, kr</label><input id="bom" type="number" min="0" step="any" value="0"></form>
+<label for="bom">Bom og ferge, kr</label><input id="bom" type="number" min="0" step="any" value="0">
+<label for="avsendere">Farlig gods, antall avsendere</label><input id="avsendere" type="number" min="0" step="1" value="0"></form>
 <section class="card" aria-live="polite" aria-atomic="true"><h2>Pris</h2><dl>
 <dt>Sjåfør (${nok(r.dogn)} kr per døgn)</dt><dd id="ut-sjafor"></dd>
 <dt>Bil (${nok(r.km)} kr per km)</dt><dd id="ut-bil"></dd>
 <dt>Bom og ferge</dt><dd id="ut-bomsum"></dd>
+<dt>Farlig gods (${nok(r.farlig)} kr per avsender)</dt><dd id="ut-farlig"></dd>
 <dt>Fortjeneste (${nok(r.fortjeneste)} %)</dt><dd id="ut-fortjeneste"></dd>
 <dt class="big">Pris eks. mva.</dt><dd class="big" id="ut-pris"></dd>
 <dt>Mva. 25 %</dt><dd id="ut-mva"></dd>
@@ -385,7 +387,7 @@ if (require.main === module) {
     dbFile: path.join(dir, 'brukere.db'),
     programFile: path.join(__dirname, 'program.html'),
     adminEmail: process.env.ADMIN_EPOST,
-    startRates: { dogn: process.env.PRIS_DOGN, km: process.env.PRIS_KM }
+    startRates: { dogn: process.env.PRIS_DOGN, km: process.env.PRIS_KM, farlig: process.env.PRIS_FARLIG }
   }).then(server => {
     server.listen(port, () => {
       console.log('Portalen kjører på port ' + port);
