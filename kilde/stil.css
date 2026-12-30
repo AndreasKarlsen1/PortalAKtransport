@@ -28,7 +28,7 @@ section { background: var(--surface); border: 1px solid var(--grid); border-radi
 .drop h2 { font-size: 22px; } .drop .actions { justify-content: center; margin: 22px 0; } .drop button { padding: 10px 22px; }
 body.dragging main { outline: 3px solid var(--D); outline-offset: -3px; }
 .msg { padding: 8px 12px; margin-bottom: 8px; border: 1px solid var(--axis); border-left: 4px solid var(--warning); border-radius: 6px; background: var(--surface); overflow-wrap: anywhere; }
-.msg.warn { margin: 12px 0 0; } .all { margin-top: 14px; }
+.msg.warn { margin: 12px 0 0; } .msg ul { margin: 4px 0; padding-left: 20px; } .all { margin-top: 14px; }
 .msg.bad { border-left-color: var(--critical); }
 .controls { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: end; }
 .controls label { display: flex; flex-direction: column; font-size: 13px; color: var(--ink2); }
@@ -64,11 +64,11 @@ th, td { padding: 6px 10px 6px 0; border-bottom: 1px solid var(--grid); vertical
 .day summary { cursor: pointer; list-style: none; padding: 5px 0; font-size: 14px; } .day summary::-webkit-details-marker { display: none; }
 .day summary:hover { background: var(--page); } .day.hit { border-left: 3px solid var(--D); margin-left: -11px; padding-left: 8px; }
 .day .open { margin: 6px 0 14px 182px; } .day .open p { margin-bottom: 4px; } .day table { width: auto; min-width: min(100%, 420px); } .day td, .day th { padding-right: 28px; }
-.bar { position: relative; height: 36px; border-bottom: 1px solid var(--axis); background: repeating-linear-gradient(to right, var(--grid) 0 1px, transparent 1px 12.5%); }
+.bar { position: relative; height: 42px; border-bottom: 1px solid var(--axis); background: repeating-linear-gradient(to right, var(--grid) 0 1px, transparent 1px 12.5%); }
 .seg { position: absolute; bottom: 0; border-right: 1px solid var(--surface); min-width: 1px; }
 .seg:hover { filter: brightness(1.15); }
 .seg.D { background: var(--D); height: 34px; } .seg.W { background: var(--W); height: 26px; } .seg.A { background: var(--A); height: 18px; } .seg.R { background: var(--R); height: 9px; }
-.seg.U, .legend .U { background: repeating-linear-gradient(135deg, var(--axis) 0 2px, transparent 2px 6px); } .seg.U { height: 9px; }
+.seg.U, .legend .U { background: repeating-linear-gradient(135deg, var(--axis) 0 2px, transparent 2px 6px); } .seg.U { height: 9px; } .seg.F { bottom: auto; top: 0; height: 5px; min-width: 3px; border: 0; } .seg.F, .legend .F { background: var(--ink); } .sum small { display: block; }
 .axis .ticks { display: flex; justify-content: space-between; font-size: 12px; color: var(--ink2); font-variant-numeric: tabular-nums; }
 .legend .D { background: var(--D); } .legend .W { background: var(--W); } .legend .A { background: var(--A); } .legend .R { background: var(--R); }
 #tip { position: fixed; z-index: 9; pointer-events: none; background: var(--ink); color: var(--page); padding: 6px 10px; border-radius: 6px; font-size: 13px; white-space: pre-line; max-width: 300px; }

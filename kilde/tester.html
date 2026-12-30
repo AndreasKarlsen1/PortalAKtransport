@@ -154,6 +154,21 @@ test('eksempelfilen gir forventede bruddtyper', () => {
   eq(['pause', 'døgnhvil', 'daglig kjøretid'].every(x => r.violations.some(v => v.rule === x)), true);
 });
 
+/* ---- Hull i dataene ---- */
+test('hull på 14 døgn varsles, kortere og registrert hvile varsles ikke', () => {
+  const g = u => Regler.gaps(line([['W', 600], ...u, ['W', 600]])).map(x => x.to - x.from);
+  eq(g([['U', 14 * DAY]]), [14 * DAY]); eq(g([['U', 14 * DAY - 1]]), []); eq(g([['R', 30 * DAY]]), []);
+  eq(g([['U', 10 * DAY], ['U', 10 * DAY]]), [20 * DAY]); eq(g([['U', 10 * DAY], ['R', 60], ['U', 10 * DAY]]), []);
+});
+
+/* ---- Fergeturer ---- */
+test('fergeturer: hele turer, manglende start og slutt, og dobbel registrering', () => {
+  const f = l => Regler.ferries(l.map(([time, type]) => ({ time, type }))).map(x => [x.from, x.to, x.noStart ? 's' : x.noEnd ? 'e' : '']);
+  eq(f([[200, 4], [100, 3], [150, 1], [160, 2]]), [[100, 200, '']]); eq(f([[100, 4], [300, 3]]), [[100, 100, 's'], [300, 300, 'e']]);
+  eq(f([[100, 3], [500, 3], [600, 4]]), [[100, 100, 'e'], [500, 600, '']]); eq(f([[100, 3], [102, 3], [200, 4], [203, 4]]), [[100, 200, '']]);
+  eq(f([]), []);
+});
+
 /* ---- Forklaringer ---- */
 const why = (r, rule) => { const v = r.violations.find(x => x.rule === rule); const f = Tekst.forklar(v, t => 'T' + (t - MON)); return (f.hva + ' | ' + f.avvik).replace(/\u00a0/g, ' '); };
 test('tid skrives i timer og minutter', () => eq([0, 45, 60, 310, null].map(Tekst.tid).map(s => s.replace(/\u00a0/g, ' ')), ['0 min', '45 min', '1 t', '5 t 10 min', '–']));

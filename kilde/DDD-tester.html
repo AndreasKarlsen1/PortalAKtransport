@@ -799,7 +799,37 @@
     }
   }
 
-  root.Regler = { analyze, LIMITS, offset, toUtc, dayStart, weekStart, nextWeek };
+  /* Sammenhengende tid uten registrering på minst 14 døgn. Bare til varsling; påvirker ikke bruddene. */
+  function gaps(segs, min = 14 * DAY) {
+    const out = [];
+    for (const s of segs) {
+      if (s.t !== 'U') continue;
+      const l = out[out.length - 1];
+      if (l && l.to === s.s) l.to = s.e; else out.push({ from: s.s, to: s.e });
+    }
+    return out.filter(g => g.to - g.from >= min);
+  }
+
+  /* Fergeturer til visning. Samme tur fra kort og kjøretøy kan avvike noen minutter.
+     noStart/noEnd: den andre registreringen finnes ikke i filen. */
+  function ferries(conditions) {
+    const out = [], near = 5; let open = null;
+    for (const c of [...conditions].sort((a, b) => a.time - b.time)) {
+      const last = out[out.length - 1];
+      if (c.type === 3) {
+        if (open !== null && c.time - open <= near) continue;
+        if (open !== null) out.push({ from: open, to: open, noEnd: true });
+        open = c.time;
+      } else if (c.type === 4) {
+        if (open !== null) { out.push({ from: open, to: c.time }); open = null; }
+        else if (!last || c.time - last.to > near) out.push({ from: c.time, to: c.time, noStart: true });
+      }
+    }
+    if (open !== null) out.push({ from: open, to: open, noEnd: true });
+    return out;
+  }
+
+  root.Regler = { analyze, gaps, ferries, LIMITS, offset, toUtc, dayStart, weekStart, nextWeek };
 })(typeof window !== 'undefined' ? window : globalThis);
 </script><script>
 /* Lager syntetiske kortfiler i DDD-format, til demo og tester. Usignert og uten ekte data. */
@@ -1136,6 +1166,21 @@ test('eksempelfilen gir forventede bruddtyper', () => {
   const d = [...load(Demo.demoFile()).values()][0]; const r = Regler.analyze(DDD.timeline(d), d.conditions);
   lines.push('      ' + r.violations.map(v => v.rule + ' ' + v.sev + ' ' + v.value).join(' | '));
   eq(['pause', 'døgnhvil', 'daglig kjøretid'].every(x => r.violations.some(v => v.rule === x)), true);
+});
+
+/* ---- Hull i dataene ---- */
+test('hull på 14 døgn varsles, kortere og registrert hvile varsles ikke', () => {
+  const g = u => Regler.gaps(line([['W', 600], ...u, ['W', 600]])).map(x => x.to - x.from);
+  eq(g([['U', 14 * DAY]]), [14 * DAY]); eq(g([['U', 14 * DAY - 1]]), []); eq(g([['R', 30 * DAY]]), []);
+  eq(g([['U', 10 * DAY], ['U', 10 * DAY]]), [20 * DAY]); eq(g([['U', 10 * DAY], ['R', 60], ['U', 10 * DAY]]), []);
+});
+
+/* ---- Fergeturer ---- */
+test('fergeturer: hele turer, manglende start og slutt, og dobbel registrering', () => {
+  const f = l => Regler.ferries(l.map(([time, type]) => ({ time, type }))).map(x => [x.from, x.to, x.noStart ? 's' : x.noEnd ? 'e' : '']);
+  eq(f([[200, 4], [100, 3], [150, 1], [160, 2]]), [[100, 200, '']]); eq(f([[100, 4], [300, 3]]), [[100, 100, 's'], [300, 300, 'e']]);
+  eq(f([[100, 3], [500, 3], [600, 4]]), [[100, 100, 'e'], [500, 600, '']]); eq(f([[100, 3], [102, 3], [200, 4], [203, 4]]), [[100, 200, '']]);
+  eq(f([]), []);
 });
 
 /* ---- Forklaringer ---- */

@@ -338,5 +338,35 @@
     }
   }
 
-  root.Regler = { analyze, LIMITS, offset, toUtc, dayStart, weekStart, nextWeek };
+  /* Sammenhengende tid uten registrering på minst 14 døgn. Bare til varsling; påvirker ikke bruddene. */
+  function gaps(segs, min = 14 * DAY) {
+    const out = [];
+    for (const s of segs) {
+      if (s.t !== 'U') continue;
+      const l = out[out.length - 1];
+      if (l && l.to === s.s) l.to = s.e; else out.push({ from: s.s, to: s.e });
+    }
+    return out.filter(g => g.to - g.from >= min);
+  }
+
+  /* Fergeturer til visning. Samme tur fra kort og kjøretøy kan avvike noen minutter.
+     noStart/noEnd: den andre registreringen finnes ikke i filen. */
+  function ferries(conditions) {
+    const out = [], near = 5; let open = null;
+    for (const c of [...conditions].sort((a, b) => a.time - b.time)) {
+      const last = out[out.length - 1];
+      if (c.type === 3) {
+        if (open !== null && c.time - open <= near) continue;
+        if (open !== null) out.push({ from: open, to: open, noEnd: true });
+        open = c.time;
+      } else if (c.type === 4) {
+        if (open !== null) { out.push({ from: open, to: c.time }); open = null; }
+        else if (!last || c.time - last.to > near) out.push({ from: c.time, to: c.time, noStart: true });
+      }
+    }
+    if (open !== null) out.push({ from: open, to: open, noEnd: true });
+    return out;
+  }
+
+  root.Regler = { analyze, gaps, ferries, LIMITS, offset, toUtc, dayStart, weekStart, nextWeek };
 })(typeof window !== 'undefined' ? window : globalThis);

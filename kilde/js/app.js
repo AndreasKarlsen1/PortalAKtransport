@@ -10,7 +10,7 @@
   const EVENTS = { 1: 'Ugyldig kort satt inn', 2: 'Kortkonflikt', 3: 'Tidsoverlapping', 4: 'Kjøring uten gyldig kort', 5: 'Kort satt inn under kjøring', 6: 'Forrige kortøkt ikke riktig avsluttet', 7: 'Fartsoverskridelse', 8: 'Strømbrudd', 9: 'Feil i bevegelsesdata', 10: 'Bevegelseskonflikt', 11: 'Tidskonflikt', 12: 'Kommunikasjonsfeil' };
 
   let drivers = new Map(), selected = null, period = 'alt', range = { from: '', to: '' }, current = null, isDemo = false;
-  let show = 'alle', onlyHits = false, openSettings = false, allWeeks = false, allDays = false, withYear = false;
+  let show = 'alle', onlyHits = false, openSettings = false, allWeeks = false, allDays = false, allFerries = false, withYear = false;
   const { tid, dogn, forklar } = Tekst;
   const ORDER = ['MSI', 'VSI', 'SI', 'MI', 'OBS'];
   const options = { zone: 'Europe/Oslo', unknownAsRest: true, international: true, bus: false };
@@ -62,7 +62,7 @@
     if (!drivers.has(selected)) selected = drivers.size ? [...drivers.keys()][0] : null;
   }
 
-  function reset() { drivers = new Map(); selected = null; period = 'alt'; range = { from: '', to: '' }; show = 'alle'; onlyHits = allWeeks = allDays = false; isDemo = false; $('messages').textContent = ''; }
+  function reset() { drivers = new Map(); selected = null; period = 'alt'; range = { from: '', to: '' }; show = 'alle'; onlyHits = allWeeks = allDays = allFerries = false; isDemo = false; $('messages').textContent = ''; }
 
   /* Valgt tidsrom: hele filen, de siste dagene i filen, eller egne datoer. */
   function limits(res) {
@@ -84,11 +84,13 @@
     const within = (a, b) => a < to && b > from;
     const violations = res.violations.filter(v => within(v.from, v.to));
     if (show !== 'alle' && !violations.some(v => v.sev === show)) show = 'alle';
-    current = { d, res, violations };
+    const gaps = Regler.gaps(res.segs).filter(g => within(g.from, g.to));
+    const ferries = Regler.ferries(d.conditions).filter(f => f.from < to && f.to >= from);
+    current = { d, res, violations, gaps, ferries };
     const sum = t => res.segs.reduce((n, s) => n + (s.t === t ? Math.max(0, Math.min(to, s.e) - Math.max(from, s.s)) : 0), 0);
 
-    $('report').innerHTML = controls(d, res, from, to) + resultHtml(violations, sum) + weeksHtml(res, within) + daysHtml(res, from, to, violations) +
-      '<h2 class="more-title">Flere detaljer</h2>' + restsHtml(res, within) + periodsHtml(res, within) + otherHtml(d, from, to) + notes();
+    $('report').innerHTML = controls(d, res, from, to) + resultHtml(violations, sum, gaps, ferries) + weeksHtml(res, within, gaps) + ferriesHtml(res, ferries) + daysHtml(res, from, to, violations, gaps, ferries) +
+      '<h2 class="more-title">Flere detaljer</h2>' + restsHtml(res, within, gaps) + periodsHtml(res, within) + otherHtml(d, from, to) + notes();
   }
 
   function controls(d, res, from, to) {
@@ -121,19 +123,23 @@
   const moreButton = (key, n, what) => `<button class="no-print all" data-all="${key}">Vis alle ${n} ${what}</button>`;
 
   /* Svaret først: hvor mange mulige brudd, og hva de er. */
-  function resultHtml(list, sum) {
+  function resultHtml(list, sum, gaps, ferries) {
     const obs = list.filter(v => v.sev === 'OBS').length, n = list.length - obs;
     const worst = list.filter(v => v.sev === 'MSI' || v.sev === 'VSI').length;
     const title = n ? `${n} ${n === 1 ? 'mulig' : 'mulige'} brudd` : 'Fant ingen brudd';
-    const text = [n && worst ? (n === 1 ? 'Det regnes som svært alvorlig.' : `${worst} av dem regnes som svært ${worst === 1 ? 'alvorlig' : 'alvorlige'}.`) : '', obs ? `${obs} forhold må vurderes.` : '', !n && !obs ? 'Kjøring, pauser og hvile er innenfor reglene som kontrolleres.' : ''].filter(Boolean).join(' ');
+    const text = [n && worst ? (n === 1 ? 'Det regnes som svært alvorlig.' : `${worst} av dem regnes som svært ${worst === 1 ? 'alvorlig' : 'alvorlige'}.`) : '', obs ? `${obs} forhold må vurderes.` : '', !n && !obs ? (gaps.length ? 'Men deler av perioden mangler data og er ikke kontrollert.' : 'Kjøring, pauser og hvile er innenfor reglene som kontrolleres.') : ''].filter(Boolean).join(' ');
     const fact = (t, l) => `<div><dt>${l}</dt><dd>${tid(sum(t))}</dd></div>`;
     const chip = (k, l, c) => `<button data-show="${k}" aria-pressed="${show === k}">${l} <b>${c}</b></button>`;
     const groups = ORDER.map(s => [s, list.filter(v => v.sev === s)]).filter(g => g[1].length);
     const chips = groups.length > 1 ? `<div class="chips no-print" role="group" aria-label="Vis brudd etter alvorlighet">${chip('alle', 'Alle', list.length)}${groups.map(([s, g]) => chip(s, SEV[s][0], g.length)).join('')}</div>` : '';
-    return `<section class="result ${n ? 'bad' : obs ? 'look' : 'good'}"><h2>${title}</h2>${text ? `<p>${text}</p>` : ''}
-      <dl class="facts">${fact('D', 'Kjøring')}${fact('W', 'Annet arbeid')}${fact('A', 'Tilgjengelighet')}</dl></section>` +
+    return `<section class="result ${n ? 'bad' : obs || gaps.length ? 'look' : 'good'}"><h2>${title}</h2>${text ? `<p>${text}</p>` : ''}${gapHtml(gaps)}
+      <dl class="facts">${fact('D', 'Kjøring')}${fact('W', 'Annet arbeid')}${fact('A', 'Tilgjengelighet')}<div><dt>Ferge/tog</dt><dd>${ferries.length} ${ferries.length === 1 ? 'tur' : 'turer'}</dd></div></dl></section>` +
       (list.length ? `<section><h2>${n ? 'Hva er feil?' : 'Hva bør sjekkes?'}</h2>${chips}<div class="cards">${groups.filter(g => show === 'alle' || g[0] === show).flatMap(g => g[1]).map(card).join('')}</div></section>` : '');
   }
+
+  /* Lange hull regnes som hvile, og må derfor ikke se ut som godkjent tid. */
+  const days = g => Math.floor((g.to - g.from) / DAY);
+  const gapHtml = gaps => (gaps.length ? `<div class="msg warn"><b>Mangler data. ${gaps.length === 1 ? 'Denne perioden' : 'Disse periodene'} er ikke kontrollert:</b><ul>${gaps.map(g => `<li>${fDate(g.from)} – ${fDate(g.to)} (${days(g)} døgn)</li>`).join('')}</ul>Det kan være ferie eller annet fravær. Har føreren kjørt i perioden, mangler det en fil, for eksempel fra et gammelt førerkort.</div>` : '');
 
   function card(v) {
     const f = forklar(v, fSpan), t = v.at || v.from;
@@ -142,15 +148,30 @@
       <div class="foot"><button class="no-print" data-go="${t}">Se dagen</button><details><summary>Hva er regelen?</summary><p>${esc(f.regel)}</p><p class="muted">${v.art} i forordning 561/2006</p></details></div></article>`;
   }
 
-  function weeksHtml(res, within) {
-    const rest = w => (w.regular ? 'Lang ukehvil, minst 45 t' : w.reduced ? `Kort ukehvil, ${tid(w.reduced.rest)}` : w.uncertain || !w.complete ? 'Ukehvilen kan ikke avgjøres, filen mangler data' : 'Fant ingen ukehvil');
+  function weeksHtml(res, within, gaps) {
+    const inGap = w => gaps.some(g => g.from <= w.from && g.to >= w.to), touch = w => gaps.some(g => g.from < w.to && g.to > w.from);
+    const rest = w => (inGap(w) ? 'Ingen data, ikke kontrollert' : touch(w) ? 'Mangler data i deler av uken, ukehvilen er usikker' : w.regular ? 'Lang ukehvil, minst 45 t' : w.reduced ? `Kort ukehvil, ${tid(w.reduced.rest)}` : w.uncertain || !w.complete ? 'Ukehvilen kan ikke avgjøres, filen mangler data' : 'Fant ingen ukehvil');
     const meter = (v, max, l) => `<div class="meter${v > max ? ' over' : ''}"><span>${l}</span><i aria-hidden="true"><b style="width:${Math.min(100, v / max * 100)}%"></b></i><span><strong>${tid(v)}</strong> av ${tid(max)}${v > max ? ', over grensen' : ''}</span></div>`;
     const rows = res.weeks.filter(w => within(w.from, w.to)).reverse().map(w => `<article class="week"><div><h3>Uke ${weekNo(w.from)}</h3><p class="muted">${fDay(w.from)} – ${fDay(w.to - 1)}${w.complete ? '' : '<br>Filen dekker bare deler av uken'}</p></div>
       <div>${meter(w.drive, 56 * 60, 'Kjøring')}${w.fortnight === undefined ? '' : meter(w.fortnight, 90 * 60, 'Med uken før')}</div><p>${rest(w)}</p></article>`);
     return `<section><h2>Uke for uke</h2>${(allWeeks ? rows : rows.slice(0, 6)).join('')}${!allWeeks && rows.length > 6 ? moreButton('weeks', rows.length, 'ukene') : ''}</section>`;
   }
 
-  function daysHtml(res, from, to, violations) {
+  /* Ferge og tog: turene føreren har registrert, og om hvilen om bord ble avbrutt. */
+  const ferryTime = f => (f.noEnd ? 'slutt er ikke registrert' : f.noStart ? 'start er ikke registrert' : tid(f.to - f.from));
+  const ferryText = f => (f.noEnd || f.noStart ? `${fTime(f.from)}, ${ferryTime(f)}` : `${fTime(f.from)}–${fTime(f.to)} (${ferryTime(f)})`);
+  const ferryRest = (res, f) => (res.rests || []).find(b => b.ferry && f.from >= b.s - 30 && f.from <= b.e);
+  function ferriesHtml(res, ferries) {
+    const rows = [...ferries].reverse().map(f => {
+      const on = Object.entries(res.segs.reduce((m, s) => { const n = Math.min(f.to, s.e) - Math.max(f.from, s.s); if (n > 0) m[s.t] = (m[s.t] || 0) + n; return m; }, {})).sort((a, b) => b[1] - a[1]).map(([t, n]) => `${NAMES[t]} ${tid(n)}`).join(', ');
+      const b = ferryRest(res, f), lost = b ? b.cuts.reduce((n, c) => n + c[1] - c[0], 0) : 0;
+      return `<tr><td class="when">${weekday(f.from)}. ${fDate(f.from)}</td><td class="when">${f.noStart ? 'Ikke registrert' : fTime(f.from)}</td><td class="when">${f.noEnd ? 'Ikke registrert' : (fDate(f.to) === fDate(f.from) ? '' : weekday(f.to) + '. ') + fTime(f.to)}</td><td class="num">${f.noEnd || f.noStart ? '–' : tid(f.to - f.from)}</td><td>${on || '–'}</td><td>${b ? `Ja, ${tid(b.rest)} hvil med ${tid(lost)} avbrudd` : ''}</td></tr>`;
+    });
+    return `<section><h2>Ferge og tog</h2>${rows.length ? `<p class="muted">Turer føreren har registrert i fartsskriveren.</p>${table(['Dato', 'Start', 'Slutt', '>Varighet', 'Registrert om bord', 'Avbrutt hvil godtatt'], allFerries ? rows : rows.slice(0, 6))}${!allFerries && rows.length > 6 ? moreButton('ferries', rows.length, 'turene') : ''}` : '<p>Ingen ferge eller tog er registrert i perioden.</p>'}
+      <p class="notes">Føreren må selv velge ferge/tog i fartsskriveren. Turer uten dette vises ikke her. Kortet har plass til et begrenset antall, så eldre turer kan mangle. Avbrutt hvil er bare lov når føreren har køye tilgjengelig, og det kan ikke filen vise.</p></section>`;
+  }
+
+  function daysHtml(res, from, to, violations, gaps, ferries) {
     const out = [];
     let i = 0, hidden = 0;
     for (let a = Regler.dayStart(Math.max(from, res.start), options.zone); a < Math.min(to, res.end);) {
@@ -162,16 +183,18 @@
         if (s.t === 'D' && !s.ute) drive += y - x;
         bars += `<span class="seg ${s.t}" style="left:${(x - a) / len * 100}%;width:${(y - x) / len * 100}%" data-tip="${label(s)}\n${fTime(s.s)}–${fTime(s.e)} (${tid(s.e - s.s)})"></span>`;
       }
+      const boats = ferries.filter(f => f.from < b && (f.to > a || f.from >= a));
+      for (const f of boats) bars += `<span class="seg F" style="left:${(Math.max(a, f.from) - a) / len * 100}%;width:${Math.max(0, Math.min(b, f.to) - Math.max(a, f.from)) / len * 100}%" data-tip="Ferge/tog\n${ferryText(f)}"></span>`;
       const hits = violations.filter(v => { const t = v.at || v.from; return t >= a && t < b; });
       if (onlyHits && !hits.length) hidden++;
-      else out.push(`<details class="day" data-from="${a}" data-to="${b}"><summary><span class="date">${weekday(a)}. ${fDay(a)}</span><span class="bar" aria-hidden="true">${bars}</span><span class="sum">${drive ? 'Kjørte ' + tid(drive) : 'Ingen kjøring'}</span><span class="hits">${hits.length ? hits.length + ' å se på' : ''}</span></summary>
-        <div class="open">${hits.map(v => `<p>${sev(v.sev)}: ${esc(forklar(v, fSpan).tittel)}</p>`).join('')}<div class="list"></div></div></details>`);
+      else out.push(`<details class="day" data-from="${a}" data-to="${b}"><summary><span class="date">${weekday(a)}. ${fDay(a)}</span><span class="bar" aria-hidden="true">${bars}</span><span class="sum">${drive ? 'Kjørte ' + tid(drive) : gaps.some(g => g.from <= a && g.to >= b) ? 'Ingen data' : 'Ingen kjøring'}${boats.length ? '<small>Ferge/tog</small>' : ''}</span><span class="hits">${hits.length ? hits.length + ' å se på' : ''}</span></summary>
+        <div class="open">${boats.map(f => `<p><b>Ferge/tog</b> ${ferryText(f)}</p>`).join('')}${hits.map(v => `<p>${sev(v.sev)}: ${esc(forklar(v, fSpan).tittel)}</p>`).join('')}<div class="list"></div></div></details>`);
       a = b;
     }
     out.reverse();
     const total = out.length, cut = !allDays && !onlyHits && total > 31;
     if (cut) out.length = 28;
-    const legend = Object.keys(NAMES).map(k => `<span><i class="${k}"></i>${NAMES[k]}</span>`).join('');
+    const legend = Object.keys(NAMES).map(k => `<span><i class="${k}"></i>${NAMES[k]}</span>`).join('') + '<span><i class="F"></i>Ferge/tog</span>';
     const axis = '<div class="axis" aria-hidden="true"><span class="ticks">' + [0, 3, 6, 9, 12, 15, 18, 21, 24].map(h => `<span>${pad(h)}</span>`).join('') + '</span></div>';
     const any = violations.length ? `<label class="check no-print"><input type="checkbox" data-hits${onlyHits ? ' checked' : ''}><span>Vis bare dager med noe å se på</span></label>` : '';
     return `<section><h2>Dag for dag</h2><p class="muted">Hver linje er ett døgn fra kl. 00 til 24. Trykk på en dag for å se klokkeslettene.</p>${any}<div class="legend">${legend}</div><div class="days">${axis}${out.join('') || '<p class="muted">Ingen dager å vise i perioden.</p>'}</div>${cut ? moreButton('days', total, 'dagene') : ''}${hidden ? `<p class="muted">${hidden} ${hidden === 1 ? 'dag' : 'dager'} uten funn er skjult.</p>` : ''}</section>`;
@@ -193,9 +216,9 @@
     return box('Arbeidsdager og døgnhvil', table(['Start', 'Slutt', '>Kjøring', '>Annet arbeid', '>Hvil etterpå', '>Hvil innen fristen', 'Døgnhvil', 'To førere'], rows) + '<p class="notes">* Over 9 timer. Bruker én av ukens to dager med inntil 10 timer.</p>');
   }
 
-  function restsHtml(res, within) {
+  function restsHtml(res, within, gaps) {
     const comp = r => (r.comp === 'funnet' ? `${tid(r.need)} ser ut til å være tatt igjen fra ${fBoth(r.compAt)}` : r.comp === 'mangler' ? `${tid(r.need)} er ikke tatt igjen, fristen var ${fBoth(r.deadline)}` : r.comp ? `${tid(r.need)} må tas igjen innen ${fBoth(r.deadline)}` : '');
-    const rows = res.weeklyRests.filter(r => within(r.from, r.to)).map(r => `<tr><td class="when">${fBoth(r.from)}</td><td class="when">${fBoth(r.to)}</td><td class="num">${dogn(r.rest)}</td><td>${r.regular ? 'Lang' : r.truncated ? 'Usikker, filen starter eller slutter her' : 'Kort'}</td><td>${comp(r)}</td></tr>`);
+    const rows = res.weeklyRests.filter(r => within(r.from, r.to)).map(r => `<tr><td class="when">${fBoth(r.from)}</td><td class="when">${fBoth(r.to)}</td><td class="num">${dogn(r.rest)}</td><td>${gaps.some(g => g.from < r.to && g.to > r.from) ? 'Usikker, mangler data' : r.regular ? 'Lang' : r.truncated ? 'Usikker, filen starter eller slutter her' : 'Kort'}</td><td>${comp(r)}</td></tr>`);
     return box('Ukehviler', table(['Fra', 'Til', '>Hvor lenge', 'Type', 'Timer som må tas igjen'], rows), ' data-print');
   }
 
@@ -212,9 +235,11 @@
   function exportCsv() {
     if (!current) return;
     const cell = s => { s = String(s ?? ''); if (/^[=+\-@]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
-    const { d, violations } = current;
+    const { d, violations, gaps, ferries } = current;
     const rows = [['Fører', 'Kortnummer', 'Alvorlighet', 'Regel', 'Hjemmel', 'Fra', 'Til', 'Registrert (t:min)', 'Krav (t:min)', 'Beskrivelse', 'Usikkert grunnlag']];
     for (const v of violations) rows.push([`${d.surname}, ${d.firstNames}`, d.cardNumber, SEV[v.sev][0], v.rule, v.art, fBoth(v.from), fBoth(v.to), v.sev === 'OBS' ? '' : dur(v.value), dur(v.limit), v.text, v.unsure ? 'ja' : '']);
+    for (const g of gaps) rows.push([`${d.surname}, ${d.firstNames}`, d.cardNumber, 'Ikke kontrollert', 'mangler data', '', fBoth(g.from), fBoth(g.to), '', '', `Mangler data i ${days(g)} døgn`, 'ja']);
+    for (const f of ferries) rows.push([`${d.surname}, ${d.firstNames}`, d.cardNumber, 'Opplysning', 'ferge/tog', '', f.noStart ? '' : fBoth(f.from), f.noEnd ? '' : fBoth(f.to), f.noEnd || f.noStart ? '' : dur(f.to - f.from), '', 'Ferge/tog registrert i fartsskriveren', '']);
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob(['\ufeff' + rows.map(r => r.map(cell).join(';')).join('\r\n')], { type: 'text/csv' }));
     a.download = 'kjore-og-hviletid.csv'; a.click();
@@ -253,7 +278,7 @@
     const chip = e.target.closest('[data-show]');
     if (chip) { show = chip.dataset.show; render(); document.querySelector(`[data-show="${show}"]`)?.focus({ preventScroll: true }); return; }
     const more = e.target.closest('[data-all]');
-    if (more) { if (more.dataset.all === 'weeks') allWeeks = true; else allDays = true; render(); return; }
+    if (more) { if (more.dataset.all === 'weeks') allWeeks = true; else if (more.dataset.all === 'ferries') allFerries = true; else allDays = true; render(); return; }
     const b = e.target.closest('[data-go]');
     if (!b) return;
     const t = +b.dataset.go, find = () => all.find(x => t >= +x.dataset.from && t < +x.dataset.to);
