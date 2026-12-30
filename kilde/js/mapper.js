@@ -43,6 +43,13 @@
     return { folder: sub.name, added: true };
   }
 
+  /* Hovedmappen har undermapper. Ligger det DDD-filer rett i den og ingen mapper, er det en fører- eller bilmappe. */
+  async function isSingle(dir) {
+    let files = 0;
+    for await (const h of dir.values()) { if (h.kind === 'directory') return false; if (/\.(ddd|tgd|c1b|v1b|esm)$/i.test(h.name)) files++; }
+    return files > 0;
+  }
+
   /* Husker valgt mappe i nettleseren. */
   function store(mode, fn) {
     return new Promise((ok, fail) => {
@@ -60,5 +67,5 @@
   const remember = dir => store('readwrite', s => s.put(dir, 'mappe')).catch(() => {});
   const forget = () => store('readwrite', s => s.delete('mappe')).catch(() => {});
 
-  root.Mapper = { folderFor, save, recall, remember, forget, supported: () => typeof root.showDirectoryPicker === 'function' };
+  root.Mapper = { folderFor, save, isSingle, recall, remember, forget, supported: () => typeof root.showDirectoryPicker === 'function' };
 })(typeof window !== 'undefined' ? window : globalThis);

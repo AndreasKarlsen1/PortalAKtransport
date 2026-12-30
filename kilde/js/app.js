@@ -60,13 +60,15 @@
   }
 
   /* Mapper på PC-en. Nye filer legges rett inn når nettleseren alt har tilgang, ellers etter ett trykk. */
-  let dir = null, waiting = [], filed = new Map(), folderError = '', working = Promise.resolve();
+  let dir = null, allowed = false, waiting = [], filed = new Map(), folderError = '', working = Promise.resolve();
   function fileAway(ask) { working = working.then(() => fileNow(ask)).catch(e => { folderError = e.message; }).then(folderHtml); return working; }
   async function fileNow(ask) {
-    if (!dir || (!waiting.length && !ask)) return;
+    if (!dir) return;
     const mode = { mode: 'readwrite' };
-    if (await dir.queryPermission(mode) !== 'granted' && !(ask && await dir.requestPermission(mode) === 'granted')) return;
+    allowed = await dir.queryPermission(mode) === 'granted' || (ask && await dir.requestPermission(mode) === 'granted');
+    if (!allowed) { if (ask) folderError = 'Nettleseren fikk ikke ja til å lagre i mappen. Trykk på knappen igjen og svar ja.'; return; }
     folderError = '';
+    if (await Mapper.isSingle(dir)) { const n = dir.name; dir = null; await Mapper.forget(); throw new Error(`«${n}» ser ut til å være mappen til én fører eller bil. Velg hovedmappen som alle mappene ligger i.`); }
     while (waiting.length) {
       const f = waiting[0];
       let r;
@@ -80,18 +82,21 @@
   async function pickFolder() {
     let d;
     try { d = await window.showDirectoryPicker({ id: 'ddd', mode: 'readwrite', startIn: 'desktop' }); }
-    catch (e) { if (e.name !== 'AbortError') { folderError = e.message; folderHtml(); } return; }
-    dir = d; folderError = ''; await Mapper.remember(d); fileAway(true);
+    catch (e) { folderError = e.name === 'AbortError' ? 'Ingen mappe ble valgt. Du kan i stedet dra hovedmappen fra skrivebordet og slippe den her på siden.' : e.message; folderHtml(); return; }
+    useFolder(d, true);
+  }
+  async function useFolder(d, ask) {
+    dir = d; allowed = false; folderError = ''; await Mapper.remember(d); return fileAway(ask);
   }
   function folderHtml() {
     const e = $('mapper'), n = waiting.length, files = c => (c === 1 ? '1 fil' : c + ' filer');
     e.hidden = !Mapper.supported();
     const list = [...filed].map(([k, c]) => `<li><b>${esc(k)}</b>: ${[c.added ? files(c.added) + ' lagt inn' : '', c.old ? files(c.old) + ' lå der fra før' : ''].filter(Boolean).join(', ')}</li>`).join('');
     e.innerHTML = `<h2>Mapper på PC-en</h2>${dir
-      ? `<p>${n ? `${files(n)} er ikke lagt i mappene ennå.` : `Nye filer legges i «${esc(dir.name)}».`}</p>`
-      : '<p>Programmet kan legge filene i riktig mappe for deg: førerkort etter navn, bilfiler etter registreringsnummer.</p>'}
+      ? `<p>${!allowed ? `Mappen «${esc(dir.name)}» er valgt. Nettleseren må få ja før filene kan legges der.` : n ? `${files(n)} er ikke lagt i mappene ennå.` : `Klar. Nye filer legges i «${esc(dir.name)}».`}</p>`
+      : '<p>Programmet kan legge filene i riktig mappe for deg: førerkort etter navn, bilfiler etter registreringsnummer.</p><p><b>Dra hovedmappen fra skrivebordet og slipp den her på siden</b>, eller trykk Velg mappe.</p>'}
       ${list ? `<ul>${list}</ul>` : ''}${folderError ? `<p class="msg bad">${esc(folderError)}</p>` : ''}
-      <div class="actions">${dir ? `${n ? '<button class="primary" data-folder="save">Legg filene i mappene</button>' : ''}<button data-folder="pick">Bytt mappe</button><button data-folder="off">Slå av</button>` : '<button data-folder="pick">Velg mappe</button>'}</div>`;
+      <div class="actions">${dir ? `${!allowed || n ? `<button class="primary" data-folder="save">${allowed ? 'Legg filene i mappene' : 'Gi tilgang til mappen'}</button>` : ''}<button data-folder="pick">Bytt mappe</button><button data-folder="off">Slå av</button>` : '<button data-folder="pick">Velg mappe</button>'}</div>`;
   }
   $('mapper').onclick = e => {
     const what = e.target.dataset.folder;
@@ -99,7 +104,7 @@
     else if (what === 'save') fileAway(true);
     else if (what === 'off') { dir = null; folderError = ''; Mapper.forget(); folderHtml(); }
   };
-  if (Mapper.supported()) Mapper.recall().then(d => { if (d && !dir) dir = d; folderHtml(); if (waiting.length) fileAway(false); });
+  if (Mapper.supported()) Mapper.recall().then(d => { if (d && !dir) dir = d; fileAway(false); });
 
   function take(bytes, name) {
     const p = DDD.parse(bytes);
@@ -307,7 +312,19 @@
   addEventListener('dragenter', e => { e.preventDefault(); depth++; document.body.classList.add('dragging'); });
   addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; document.body.classList.remove('dragging'); } });
   addEventListener('dragover', e => e.preventDefault());
-  addEventListener('drop', e => { e.preventDefault(); depth = 0; document.body.classList.remove('dragging'); openFiles(e.dataTransfer.files); });
+  addEventListener('drop', e => { e.preventDefault(); depth = 0; document.body.classList.remove('dragging'); dropped(e.dataTransfer); });
+  /* En mappe som slippes på siden, blir hovedmappen. Filer åpnes som vanlig. */
+  async function dropped(data) {
+    const items = [...(data.items || [])].filter(i => i.kind === 'file'), folders = items.filter(i => { const x = i.webkitGetAsEntry && i.webkitGetAsEntry(); return x && x.isDirectory; });
+    if (!folders.length) return openFiles(data.files);
+    const files = items.filter(i => !folders.includes(i)).map(i => i.getAsFile()).filter(Boolean); // må hentes før første await
+    const handle = Mapper.supported() && folders[0].getAsFileSystemHandle ? folders[0].getAsFileSystemHandle() : null;
+    if (files.length) openFiles(files);
+    if (!handle) { message('Mapper kan bare brukes i Edge og Chrome på PC. Velg filene i stedet.', true); return; }
+    try { const d = await handle; if (d) await useFolder(d, false); }
+    catch (e) { folderError = e.message; folderHtml(); }
+    $('mapper').scrollIntoView({ block: 'center' });
+  }
 
   $('report').addEventListener('change', e => {
     const t = e.target;

@@ -1061,6 +1061,13 @@
     return { folder: sub.name, added: true };
   }
 
+  /* Hovedmappen har undermapper. Ligger det DDD-filer rett i den og ingen mapper, er det en fører- eller bilmappe. */
+  async function isSingle(dir) {
+    let files = 0;
+    for await (const h of dir.values()) { if (h.kind === 'directory') return false; if (/\.(ddd|tgd|c1b|v1b|esm)$/i.test(h.name)) files++; }
+    return files > 0;
+  }
+
   /* Husker valgt mappe i nettleseren. */
   function store(mode, fn) {
     return new Promise((ok, fail) => {
@@ -1078,7 +1085,7 @@
   const remember = dir => store('readwrite', s => s.put(dir, 'mappe')).catch(() => {});
   const forget = () => store('readwrite', s => s.delete('mappe')).catch(() => {});
 
-  root.Mapper = { folderFor, save, recall, remember, forget, supported: () => typeof root.showDirectoryPicker === 'function' };
+  root.Mapper = { folderFor, save, isSingle, recall, remember, forget, supported: () => typeof root.showDirectoryPicker === 'function' };
 })(typeof window !== 'undefined' ? window : globalThis);
 </script>
 <script>
@@ -1284,6 +1291,7 @@ test('mappenavn fra førerkort og bil', () => {
       eq(await names(dir), ['Ola Nordmann', 'ab12345']);
       const s = await dir.getDirectoryHandle('ab12345'); eq(await names(s), ['A (2).ddd', 'a.DDD']);
       eq([...new Uint8Array(await (await (await s.getFileHandle('a.DDD')).getFile()).arrayBuffer())], [1, 2]);
+      eq([await Mapper.isSingle(dir), await Mapper.isSingle(s), await Mapper.isSingle(await dir.getDirectoryHandle('tom', { create: true }))], [false, true, false]);
       let stopped = false; try { await Mapper.save(s, 'AB 12345', 'x.DDD', b(9)); } catch (e) { stopped = true; } eq(stopped, true);
     } finally { await top.removeEntry(id, { recursive: true }); }
   });

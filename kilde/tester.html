@@ -205,6 +205,7 @@ test('mappenavn fra førerkort og bil', () => {
       eq(await names(dir), ['Ola Nordmann', 'ab12345']);
       const s = await dir.getDirectoryHandle('ab12345'); eq(await names(s), ['A (2).ddd', 'a.DDD']);
       eq([...new Uint8Array(await (await (await s.getFileHandle('a.DDD')).getFile()).arrayBuffer())], [1, 2]);
+      eq([await Mapper.isSingle(dir), await Mapper.isSingle(s), await Mapper.isSingle(await dir.getDirectoryHandle('tom', { create: true }))], [false, true, false]);
       let stopped = false; try { await Mapper.save(s, 'AB 12345', 'x.DDD', b(9)); } catch (e) { stopped = true; } eq(stopped, true);
     } finally { await top.removeEntry(id, { recursive: true }); }
   });
