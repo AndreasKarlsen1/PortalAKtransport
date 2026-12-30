@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="nb"><head><meta charset="utf-8"><title>Tester</title></head>
 <body><h1>Tester</h1><pre id="out"></pre>
-<script src="js/ddd.js"></script><script src="js/regler.js"></script><script src="js/demo.js"></script><script src="js/tekst.js"></script>
+<script src="js/ddd.js"></script><script src="js/regler.js"></script><script src="js/demo.js"></script><script src="js/tekst.js"></script><script src="js/mapper.js"></script>
 <script>
 'use strict';
 const lines = []; let failed = 0, n = 0;
@@ -184,6 +184,31 @@ test('uke, to uker og ukehvil forklares', () => {
   eq(why(run(days([0, 480, 480, 480, 480, 480, 480, 480, 0, 0])), 'ukehvil').startsWith('Det gikk 6 døgn '), true);
   eq(why(run(days([480, 480, 480, 480, 480, 0, 0, ...REDUCED, ...REDUCED, 480])), 'ukehvil'), 'Ingen normal ukehvil (45 t) i to uker på rad. Den lengste korte ukehvilen var 39 t 15 min. | 5 t 45 min for lite');
 });
-document.getElementById('out').textContent = `${n - failed} av ${n} bestått\n\n` + lines.join('\n');
+/* ---- Mapper ---- */
+test('mappenavn fra førerkort og bil', () => {
+  const card = (firstNames, surname) => Mapper.folderFor({ kind: 'card', drivers: [{ firstNames, surname }] }), car = number => Mapper.folderFor({ kind: 'vu', drivers: [], vehicle: { reg: { number } } });
+  eq([card('OLA ØRJAN', 'NORDMANN-ÅS'), card('', ''), card('A/B:', 'C.')], ['Ola Ørjan Nordmann-Ås', null, 'A B C']);
+  eq([car('AB12345'), car('AB 12345'), car('ab12345'), car(''), Mapper.folderFor({ kind: 'vu', drivers: [], vehicle: {} })], ['AB 12345', 'AB 12345', 'AB 12345', null, null]);
+});
+(async () => {
+  const later = async (name, fn) => { let err; try { await fn(); } catch (e) { err = e; } test(name, () => { if (err) throw err; }); };
+  if (location.protocol.startsWith('http')) await later('filer legges i mapper uten å skrive over', async () => {
+    const top = await navigator.storage.getDirectory(), id = 'test-' + Date.now(), dir = await top.getDirectoryHandle(id, { create: true });
+    const b = (...x) => new Uint8Array(x), names = async d => { const o = []; for await (const h of d.values()) o.push(h.name); return o.sort(); };
+    try {
+      await dir.getDirectoryHandle('ab12345', { create: true });
+      eq(await Mapper.save(dir, 'AB 12345', 'a.DDD', b(1, 2)), { folder: 'ab12345', added: true });
+      eq(await Mapper.save(dir, 'AB 12345', 'a.DDD', b(1, 2)), { folder: 'ab12345', added: false });
+      eq(await Mapper.save(dir, 'AB 12345', 'nytt navn.DDD', b(1, 2)), { folder: 'ab12345', added: false });
+      eq(await Mapper.save(dir, 'AB 12345', 'A.ddd', b(1, 3)), { folder: 'ab12345', added: true });
+      eq(await Mapper.save(dir, 'Ola Nordmann', 'k.DDD', b(5)), { folder: 'Ola Nordmann', added: true });
+      eq(await names(dir), ['Ola Nordmann', 'ab12345']);
+      const s = await dir.getDirectoryHandle('ab12345'); eq(await names(s), ['A (2).ddd', 'a.DDD']);
+      eq([...new Uint8Array(await (await (await s.getFileHandle('a.DDD')).getFile()).arrayBuffer())], [1, 2]);
+      let stopped = false; try { await Mapper.save(s, 'AB 12345', 'x.DDD', b(9)); } catch (e) { stopped = true; } eq(stopped, true);
+    } finally { await top.removeEntry(id, { recursive: true }); }
+  });
+document.getElementById('out').textContent =`${n - failed} av ${n} bestått\n\n` + lines.join('\n');
 document.title = failed ? failed + ' feil' : 'Alle bestått';
+})();
 </script></body></html>

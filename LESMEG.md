@@ -23,6 +23,7 @@ Kortdata går foran kjøretøydata. Kjøretøydata fyller bare hull. Digitale si
 
 ## Tolkninger
 - Tid uten registrering regnes som hvile. Dette kan slås av, og da regnes den ikke som hvile.
+- I Edge og Chrome på PC kan filene legges i mapper: førerkort etter navn, bilfiler etter registreringsnummer. Velg mappen som inneholder alle fører- og bilmappene. Filer som ligger der, blir aldri skrevet over, flyttet eller slettet.
 - Fergeturer vises med tid, hva som er registrert om bord og om avbrutt hvil er godtatt. Bare turer føreren har registrert i fartsskriveren, vises.
 - Mangler det registreringer i 14 døgn eller mer, varsles det om at perioden ikke er kontrollert. Bruddene regnes likt som før.
 - En hvil på 7–9 timer avslutter den daglige kjøreperioden, men gir brudd på døgnhvilen. Kortere hvil gjør at kjøringen summeres videre.

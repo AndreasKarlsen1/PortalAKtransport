@@ -1015,6 +1015,71 @@
 
   root.Tekst = { tid, dogn, forklar };
 })(typeof window !== 'undefined' ? window : globalThis);
+</script><script>
+/* Legger DDD-filer i mapper på PC-en: førerkort etter førerens navn, bilfiler etter
+ * registreringsnummer. Skriver aldri over, flytter eller sletter filer som ligger der. */
+(function (root) {
+  'use strict';
+  const key = s => s.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const clean = s => s.replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').replace(/^[. ]+|[. ]+$/g, '');
+  const title = s => s.toLowerCase().replace(/(^|[\s\-'])(\p{L})/gu, (m, a, b) => a + b.toUpperCase());
+
+  /* Mappenavnet filen hører til, eller null når filen mangler navn eller nummer. */
+  function folderFor(parsed) {
+    if (parsed.kind === 'card') {
+      const d = parsed.drivers[0] || {};
+      return title(clean(`${d.firstNames || ''} ${d.surname || ''}`)) || null;
+    }
+    const n = clean(((parsed.vehicle && parsed.vehicle.reg && parsed.vehicle.reg.number) || '').toUpperCase());
+    return key(n) ? n.replace(/^([A-ZÆØÅ]{2})\s*(\d{4,5})$/, '$1 $2') : null;
+  }
+
+  const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+  /* Svarer { folder, added }. added er false når samme innhold ligger der fra før. */
+  async function save(dir, folder, name, bytes) {
+    if (key(dir.name || '') === key(folder)) throw new Error(`Du har valgt mappen «${dir.name}». Velg mappen som inneholder alle fører- og bilmappene.`);
+    let sub = null;
+    for await (const h of dir.values()) if (h.kind === 'directory' && key(h.name) === key(folder) && (!sub || h.name === folder)) sub = h;
+    if (!sub) sub = await dir.getDirectoryHandle(folder, { create: true });
+    const taken = new Set();
+    for await (const h of sub.values()) {
+      taken.add(h.name.toLowerCase());
+      if (h.kind !== 'file') continue;
+      const f = await h.getFile();
+      if (f.size === bytes.length && same(new Uint8Array(await f.arrayBuffer()), bytes)) return { folder: sub.name, added: false };
+    }
+    const dot = name.lastIndexOf('.'), stem = dot > 0 ? name.slice(0, dot) : name, ext = dot > 0 ? name.slice(dot) : '';
+    let free = name;
+    for (let i = 2; taken.has(free.toLowerCase()); i++) free = `${stem} (${i})${ext}`;
+    const file = await sub.getFileHandle(free, { create: true });
+    try {
+      const w = await file.createWritable();
+      await w.write(bytes); await w.close();
+      if ((await file.getFile()).size !== bytes.length) throw new Error('Filen ble ikke lagret riktig.');
+    } catch (e) { await sub.removeEntry(free).catch(() => {}); throw e; } // bare filen vi nettopp laget
+    return { folder: sub.name, added: true };
+  }
+
+  /* Husker valgt mappe i nettleseren. */
+  function store(mode, fn) {
+    return new Promise((ok, fail) => {
+      const open = indexedDB.open('ddd-mapper', 1);
+      open.onupgradeneeded = () => open.result.createObjectStore('valg');
+      open.onerror = () => fail(open.error);
+      open.onsuccess = () => {
+        const db = open.result, tx = db.transaction('valg', mode), q = fn(tx.objectStore('valg'));
+        tx.oncomplete = () => { db.close(); ok(q.result); };
+        tx.onerror = tx.onabort = () => { db.close(); fail(tx.error); };
+      };
+    });
+  }
+  const recall = () => store('readonly', s => s.get('mappe')).catch(() => null);
+  const remember = dir => store('readwrite', s => s.put(dir, 'mappe')).catch(() => {});
+  const forget = () => store('readwrite', s => s.delete('mappe')).catch(() => {});
+
+  root.Mapper = { folderFor, save, recall, remember, forget, supported: () => typeof root.showDirectoryPicker === 'function' };
+})(typeof window !== 'undefined' ? window : globalThis);
 </script>
 <script>
 'use strict';
@@ -1198,6 +1263,31 @@ test('uke, to uker og ukehvil forklares', () => {
   eq(why(run(days([0, 480, 480, 480, 480, 480, 480, 480, 0, 0])), 'ukehvil').startsWith('Det gikk 6 døgn '), true);
   eq(why(run(days([480, 480, 480, 480, 480, 0, 0, ...REDUCED, ...REDUCED, 480])), 'ukehvil'), 'Ingen normal ukehvil (45 t) i to uker på rad. Den lengste korte ukehvilen var 39 t 15 min. | 5 t 45 min for lite');
 });
-document.getElementById('out').textContent = `${n - failed} av ${n} bestått\n\n` + lines.join('\n');
+/* ---- Mapper ---- */
+test('mappenavn fra førerkort og bil', () => {
+  const card = (firstNames, surname) => Mapper.folderFor({ kind: 'card', drivers: [{ firstNames, surname }] }), car = number => Mapper.folderFor({ kind: 'vu', drivers: [], vehicle: { reg: { number } } });
+  eq([card('OLA ØRJAN', 'NORDMANN-ÅS'), card('', ''), card('A/B:', 'C.')], ['Ola Ørjan Nordmann-Ås', null, 'A B C']);
+  eq([car('AB12345'), car('AB 12345'), car('ab12345'), car(''), Mapper.folderFor({ kind: 'vu', drivers: [], vehicle: {} })], ['AB 12345', 'AB 12345', 'AB 12345', null, null]);
+});
+(async () => {
+  const later = async (name, fn) => { let err; try { await fn(); } catch (e) { err = e; } test(name, () => { if (err) throw err; }); };
+  if (location.protocol.startsWith('http')) await later('filer legges i mapper uten å skrive over', async () => {
+    const top = await navigator.storage.getDirectory(), id = 'test-' + Date.now(), dir = await top.getDirectoryHandle(id, { create: true });
+    const b = (...x) => new Uint8Array(x), names = async d => { const o = []; for await (const h of d.values()) o.push(h.name); return o.sort(); };
+    try {
+      await dir.getDirectoryHandle('ab12345', { create: true });
+      eq(await Mapper.save(dir, 'AB 12345', 'a.DDD', b(1, 2)), { folder: 'ab12345', added: true });
+      eq(await Mapper.save(dir, 'AB 12345', 'a.DDD', b(1, 2)), { folder: 'ab12345', added: false });
+      eq(await Mapper.save(dir, 'AB 12345', 'nytt navn.DDD', b(1, 2)), { folder: 'ab12345', added: false });
+      eq(await Mapper.save(dir, 'AB 12345', 'A.ddd', b(1, 3)), { folder: 'ab12345', added: true });
+      eq(await Mapper.save(dir, 'Ola Nordmann', 'k.DDD', b(5)), { folder: 'Ola Nordmann', added: true });
+      eq(await names(dir), ['Ola Nordmann', 'ab12345']);
+      const s = await dir.getDirectoryHandle('ab12345'); eq(await names(s), ['A (2).ddd', 'a.DDD']);
+      eq([...new Uint8Array(await (await (await s.getFileHandle('a.DDD')).getFile()).arrayBuffer())], [1, 2]);
+      let stopped = false; try { await Mapper.save(s, 'AB 12345', 'x.DDD', b(9)); } catch (e) { stopped = true; } eq(stopped, true);
+    } finally { await top.removeEntry(id, { recursive: true }); }
+  });
+document.getElementById('out').textContent =`${n - failed} av ${n} bestått\n\n` + lines.join('\n');
 document.title = failed ? failed + ' feil' : 'Alle bestått';
+})();
 </script></body></html>

@@ -32,6 +32,7 @@ button { cursor: pointer; } button:hover { border-color: var(--ink2); }
 :focus-visible { outline: 2px solid var(--D); outline-offset: 2px; }
 main { max-width: 1240px; margin: 0 auto; padding: 20px 24px 60px; }
 section { background: var(--surface); border: 1px solid var(--grid); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+#mapper ul { margin: 8px 0 0; padding-left: 20px; } #mapper .actions { margin-top: 12px; } #mapper .msg { margin: 10px 0 0; }
 .drop { text-align: center; padding: 56px 16px; border: 2px dashed var(--axis); }
 .drop h2 { font-size: 22px; } .drop .actions { justify-content: center; margin: 22px 0; } .drop button { padding: 10px 22px; }
 body.dragging main { outline: 3px solid var(--D); outline-offset: -3px; }
@@ -117,6 +118,7 @@ details.more > summary { cursor: pointer; font-weight: 600; } details.more[open]
     <div class="actions"><button id="start" class="primary">Velg filer</button><button id="demo">Se et eksempel</button></div>
     <p class="muted">Du kan også dra filene hit. Velger du flere filer fra samme fører, slås de sammen.<br>Filene blir på denne maskinen og lastes ikke opp.</p>
   </section>
+  <section id="mapper" class="no-print" hidden></section>
   <div id="report" hidden></div>
 </main>
 <div id="tip" role="tooltip" hidden></div>
@@ -1139,6 +1141,72 @@ details.more > summary { cursor: pointer; font-weight: 600; } details.more[open]
 })(typeof window !== 'undefined' ? window : globalThis);
 </script>
 <script>
+/* Legger DDD-filer i mapper på PC-en: førerkort etter førerens navn, bilfiler etter
+ * registreringsnummer. Skriver aldri over, flytter eller sletter filer som ligger der. */
+(function (root) {
+  'use strict';
+  const key = s => s.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const clean = s => s.replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').replace(/^[. ]+|[. ]+$/g, '');
+  const title = s => s.toLowerCase().replace(/(^|[\s\-'])(\p{L})/gu, (m, a, b) => a + b.toUpperCase());
+
+  /* Mappenavnet filen hører til, eller null når filen mangler navn eller nummer. */
+  function folderFor(parsed) {
+    if (parsed.kind === 'card') {
+      const d = parsed.drivers[0] || {};
+      return title(clean(`${d.firstNames || ''} ${d.surname || ''}`)) || null;
+    }
+    const n = clean(((parsed.vehicle && parsed.vehicle.reg && parsed.vehicle.reg.number) || '').toUpperCase());
+    return key(n) ? n.replace(/^([A-ZÆØÅ]{2})\s*(\d{4,5})$/, '$1 $2') : null;
+  }
+
+  const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+  /* Svarer { folder, added }. added er false når samme innhold ligger der fra før. */
+  async function save(dir, folder, name, bytes) {
+    if (key(dir.name || '') === key(folder)) throw new Error(`Du har valgt mappen «${dir.name}». Velg mappen som inneholder alle fører- og bilmappene.`);
+    let sub = null;
+    for await (const h of dir.values()) if (h.kind === 'directory' && key(h.name) === key(folder) && (!sub || h.name === folder)) sub = h;
+    if (!sub) sub = await dir.getDirectoryHandle(folder, { create: true });
+    const taken = new Set();
+    for await (const h of sub.values()) {
+      taken.add(h.name.toLowerCase());
+      if (h.kind !== 'file') continue;
+      const f = await h.getFile();
+      if (f.size === bytes.length && same(new Uint8Array(await f.arrayBuffer()), bytes)) return { folder: sub.name, added: false };
+    }
+    const dot = name.lastIndexOf('.'), stem = dot > 0 ? name.slice(0, dot) : name, ext = dot > 0 ? name.slice(dot) : '';
+    let free = name;
+    for (let i = 2; taken.has(free.toLowerCase()); i++) free = `${stem} (${i})${ext}`;
+    const file = await sub.getFileHandle(free, { create: true });
+    try {
+      const w = await file.createWritable();
+      await w.write(bytes); await w.close();
+      if ((await file.getFile()).size !== bytes.length) throw new Error('Filen ble ikke lagret riktig.');
+    } catch (e) { await sub.removeEntry(free).catch(() => {}); throw e; } // bare filen vi nettopp laget
+    return { folder: sub.name, added: true };
+  }
+
+  /* Husker valgt mappe i nettleseren. */
+  function store(mode, fn) {
+    return new Promise((ok, fail) => {
+      const open = indexedDB.open('ddd-mapper', 1);
+      open.onupgradeneeded = () => open.result.createObjectStore('valg');
+      open.onerror = () => fail(open.error);
+      open.onsuccess = () => {
+        const db = open.result, tx = db.transaction('valg', mode), q = fn(tx.objectStore('valg'));
+        tx.oncomplete = () => { db.close(); ok(q.result); };
+        tx.onerror = tx.onabort = () => { db.close(); fail(tx.error); };
+      };
+    });
+  }
+  const recall = () => store('readonly', s => s.get('mappe')).catch(() => null);
+  const remember = dir => store('readwrite', s => s.put(dir, 'mappe')).catch(() => {});
+  const forget = () => store('readwrite', s => s.delete('mappe')).catch(() => {});
+
+  root.Mapper = { folderFor, save, recall, remember, forget, supported: () => typeof root.showDirectoryPicker === 'function' };
+})(typeof window !== 'undefined' ? window : globalThis);
+</script>
+<script>
 (function () {
   'use strict';
   const $ = id => document.getElementById(id);
@@ -1189,11 +1257,58 @@ details.more > summary { cursor: pointer; font-weight: 600; } details.more[open]
     if (isDemo) reset();
     $('messages').textContent = '';
     for (const f of files) {
-      try { take(new Uint8Array(await f.arrayBuffer()), f.name); }
+      try {
+        const bytes = new Uint8Array(await f.arrayBuffer()), folder = Mapper.folderFor(take(bytes, f.name));
+        if (folder) waiting.push({ name: f.name, bytes, folder });
+        else if (Mapper.supported() && dir) message(`${f.name}: mangler navn eller registreringsnummer og blir ikke lagt i en mappe.`);
+      }
       catch (e) { message(`${f.name}: kunne ikke leses. ${e.message}`, true); }
     }
     render();
+    fileAway(false);
   }
+
+  /* Mapper på PC-en. Nye filer legges rett inn når nettleseren alt har tilgang, ellers etter ett trykk. */
+  let dir = null, waiting = [], filed = new Map(), folderError = '', working = Promise.resolve();
+  function fileAway(ask) { working = working.then(() => fileNow(ask)).catch(e => { folderError = e.message; }).then(folderHtml); return working; }
+  async function fileNow(ask) {
+    if (!dir || (!waiting.length && !ask)) return;
+    const mode = { mode: 'readwrite' };
+    if (await dir.queryPermission(mode) !== 'granted' && !(ask && await dir.requestPermission(mode) === 'granted')) return;
+    folderError = '';
+    while (waiting.length) {
+      const f = waiting[0];
+      let r;
+      try { r = await Mapper.save(dir, f.folder, f.name, f.bytes); }
+      catch (e) { throw e.name === 'NotFoundError' ? new Error(`Finner ikke mappen «${dir.name}». Er den flyttet eller har fått nytt navn, må du velge den på nytt.`) : e; }
+      waiting.shift();
+      const c = filed.get(r.folder) || { added: 0, old: 0 };
+      c[r.added ? 'added' : 'old']++; filed.set(r.folder, c);
+    }
+  }
+  async function pickFolder() {
+    let d;
+    try { d = await window.showDirectoryPicker({ id: 'ddd', mode: 'readwrite', startIn: 'desktop' }); }
+    catch (e) { if (e.name !== 'AbortError') { folderError = e.message; folderHtml(); } return; }
+    dir = d; folderError = ''; await Mapper.remember(d); fileAway(true);
+  }
+  function folderHtml() {
+    const e = $('mapper'), n = waiting.length, files = c => (c === 1 ? '1 fil' : c + ' filer');
+    e.hidden = !Mapper.supported();
+    const list = [...filed].map(([k, c]) => `<li><b>${esc(k)}</b>: ${[c.added ? files(c.added) + ' lagt inn' : '', c.old ? files(c.old) + ' lå der fra før' : ''].filter(Boolean).join(', ')}</li>`).join('');
+    e.innerHTML = `<h2>Mapper på PC-en</h2>${dir
+      ? `<p>${n ? `${files(n)} er ikke lagt i mappene ennå.` : `Nye filer legges i «${esc(dir.name)}».`}</p>`
+      : '<p>Programmet kan legge filene i riktig mappe for deg: førerkort etter navn, bilfiler etter registreringsnummer.</p>'}
+      ${list ? `<ul>${list}</ul>` : ''}${folderError ? `<p class="msg bad">${esc(folderError)}</p>` : ''}
+      <div class="actions">${dir ? `${n ? '<button class="primary" data-folder="save">Legg filene i mappene</button>' : ''}<button data-folder="pick">Bytt mappe</button><button data-folder="off">Slå av</button>` : '<button data-folder="pick">Velg mappe</button>'}</div>`;
+  }
+  $('mapper').onclick = e => {
+    const what = e.target.dataset.folder;
+    if (what === 'pick') pickFolder();
+    else if (what === 'save') fileAway(true);
+    else if (what === 'off') { dir = null; folderError = ''; Mapper.forget(); folderHtml(); }
+  };
+  if (Mapper.supported()) Mapper.recall().then(d => { if (d && !dir) dir = d; folderHtml(); if (waiting.length) fileAway(false); });
 
   function take(bytes, name) {
     const p = DDD.parse(bytes);
@@ -1201,6 +1316,7 @@ details.more > summary { cursor: pointer; font-weight: 600; } details.more[open]
     if (!p.drivers.length) message(`${name}: ingen førerkort funnet i kjøretøyfilen.`);
     DDD.mergeInto(drivers, p);
     if (!drivers.has(selected)) selected = drivers.size ? [...drivers.keys()][0] : null;
+    return p;
   }
 
   function reset() { drivers = new Map(); selected = null; period = 'alt'; range = { from: '', to: '' }; show = 'alle'; onlyHits = allWeeks = allDays = allFerries = false; isDemo = false; $('messages').textContent = ''; }
@@ -1390,7 +1506,7 @@ details.more > summary { cursor: pointer; font-weight: 600; } details.more[open]
   $('pick').onclick = $('start').onclick = () => $('file').click();
   $('file').onchange = e => { openFiles(e.target.files).then(() => { e.target.value = ''; }); };
   $('demo').onclick = () => { reset(); take(Demo.demoFile(), 'Eksempel'); isDemo = true; render(); };
-  $('clear').onclick = () => { reset(); render(); };
+  $('clear').onclick = () => { reset(); waiting = []; filed = new Map(); folderError = ''; render(); folderHtml(); };
   $('csv').onclick = exportCsv;
   $('print').onclick = () => window.print();
   addEventListener('beforeprint', () => document.querySelectorAll('[data-print]:not([open])').forEach(e => { e.open = true; e.dataset.print = 'lukk'; }));
