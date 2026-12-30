@@ -28,14 +28,14 @@ Kortdata går foran kjøretøydata. Kjøretøydata fyller bare hull. Digitale si
 - Hvile helt i starten av dataene antas å være fullført.
 - Siste aktivitet på kortets nyeste dag har ukjent slutt og tas ikke med.
 - Uker følger norsk tid, eller UTC hvis det er valgt.
-- «Internasjonal godstransport» tillater to reduserte ukehviler på rad, men krever minst to normale i fire uker. Vilkårene om sted og kompensasjon før neste ukehvil må kontrolleres manuelt.
+- «Tillat to korte ukehviler på rad» er på som standard. Unntaket gjelder internasjonal godstransport og krever minst to normale i fire uker. Slå det av for førere som bare kjører i Norge. Vilkårene om sted og kompensasjon før neste ukehvil må kontrolleres manuelt.
 - Alvorlighetsgradene bygger på EUs brudd-tabeller og er veiledende.
 
 ## Ikke med
 Art. 12 (uforutsette forhold), 12-dagersregelen, utsatt døgnhvil for turbuss, avbrutt ukehvil på ferge utover hovedregelen, AETR, nasjonale unntak, arbeidstidsregler, overnatting i kjøretøyet, hjemreise hver fjerde uke og manipulasjonskontroll.
 
 ## Endre programmet
-Kildekoden ligger i `kilde/`. Lim innholdet i `kilde/bygg.txt` inn i PowerShell fra denne mappen for å bygge på nytt. Testene ligger i `kilde/DDD-tester.html`.
+Kildekoden ligger i `kilde/`. Reglene er i `js/regler.js`, og forklaringene brukeren ser, er i `js/tekst.js`. Lim innholdet i `kilde/bygg.txt` inn i PowerShell fra denne mappen for å bygge på nytt. Testene ligger i `kilde/DDD-tester.html`.
 
 ## Nettportalen
 

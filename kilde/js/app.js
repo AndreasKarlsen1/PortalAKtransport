@@ -9,9 +9,11 @@
   const COND = { 1: 'Ute av virkeområdet: start', 2: 'Ute av virkeområdet: slutt', 3: 'Ferge/tog: start', 4: 'Ferge/tog: slutt' };
   const EVENTS = { 1: 'Ugyldig kort satt inn', 2: 'Kortkonflikt', 3: 'Tidsoverlapping', 4: 'Kjøring uten gyldig kort', 5: 'Kort satt inn under kjøring', 6: 'Forrige kortøkt ikke riktig avsluttet', 7: 'Fartsoverskridelse', 8: 'Strømbrudd', 9: 'Feil i bevegelsesdata', 10: 'Bevegelseskonflikt', 11: 'Tidskonflikt', 12: 'Kommunikasjonsfeil' };
 
-  let drivers = new Map(), selected = null, range = { from: '', to: '' }, current = null, isDemo = false;
-  const options = { zone: 'Europe/Oslo', unknownAsRest: true, international: false, bus: false };
-
+  let drivers = new Map(), selected = null, period = 'alt', range = { from: '', to: '' }, current = null, isDemo = false;
+  let show = 'alle', onlyHits = false, openSettings = false, allWeeks = false, allDays = false, withYear = false;
+  const { tid, dogn, forklar } = Tekst;
+  const ORDER = ['MSI', 'VSI', 'SI', 'MI', 'OBS'];
+  const options = { zone: 'Europe/Oslo', unknownAsRest: true, international: true, bus: false };
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const pad = n => String(n).padStart(2, '0');
   const parts = t => new Date((t + Regler.offset(t, options.zone)) * 60000);
@@ -19,6 +21,9 @@
   const fTime = t => { const d = parts(t); return pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()); };
   const fBoth = t => (t ? fDate(t) + ' ' + fTime(t) : '–');
   const weekday = t => ['søn', 'man', 'tir', 'ons', 'tor', 'fre', 'lør'][parts(t).getUTCDay()];
+  const fLong = t => ['søndag', 'mandag', 'tirsdag', 'onsdag', 'torsdag', 'fredag', 'lørdag'][parts(t).getUTCDay()] + ' ' + fDay(t);
+  const fDay = t => { const d = parts(t); return d.getUTCDate() + '. ' + ['januar', 'februar', 'mars', 'april', 'mai', 'juni', 'juli', 'august', 'september', 'oktober', 'november', 'desember'][d.getUTCMonth()] + (withYear ? ' ' + d.getUTCFullYear() : ''); };
+  const fSpan = t => `${weekday(t)}. ${fDay(t)} kl. ${fTime(t)}`;
   const dur = m => (m === null || m === undefined ? '–' : Math.floor(m / 60) + ':' + pad(Math.round(m) % 60));
   const iso = t => parts(t).toISOString().slice(0, 10);
   const fromIso = s => Regler.toUtc(Date.parse(s + 'T00:00:00Z') / 60000, options.zone);
@@ -57,58 +62,97 @@
     if (!drivers.has(selected)) selected = drivers.size ? [...drivers.keys()][0] : null;
   }
 
-  function reset() { drivers = new Map(); selected = null; range = { from: '', to: '' }; isDemo = false; $('messages').textContent = ''; }
+  function reset() { drivers = new Map(); selected = null; period = 'alt'; range = { from: '', to: '' }; show = 'alle'; onlyHits = allWeeks = allDays = false; isDemo = false; $('messages').textContent = ''; }
+
+  /* Valgt tidsrom: hele filen, de siste dagene i filen, eller egne datoer. */
+  function limits(res) {
+    if (period === 'valgt') return [range.from ? fromIso(range.from) : res.start, range.to ? Regler.dayStart(fromIso(range.to) + DAY + 720, options.zone) : res.end];
+    if (period === 'alt') return [res.start, res.end];
+    return [Math.max(res.start, Regler.dayStart(res.end - 1 - (period - 1) * DAY, options.zone)), res.end];
+  }
 
   function render() {
     const has = drivers.size > 0;
     $('empty').hidden = has; $('report').hidden = !has;
-    for (const id of ['csv', 'print', 'clear']) $(id).hidden = !has;
+    for (const id of ['pick', 'csv', 'print', 'clear']) $(id).hidden = !has;
     if (!has) { current = null; return; }
     const d = drivers.get(selected);
     const res = Regler.analyze(DDD.timeline(d), d.conditions, options);
-    if (res.start === null) { current = null; $('report').innerHTML = controls(d, null) + '<section>Ingen aktiviteter å analysere for denne føreren.</section>'; return; }
-    const from = range.from ? fromIso(range.from) : res.start;
-    const to = range.to ? fromIso(range.to) + DAY : res.end;
+    if (res.start === null) { current = null; $('report').innerHTML = controls(d, null) + '<section>Fant ingen kjøring eller hvile for denne føreren i filen.</section>'; return; }
+    const [from, to] = limits(res);
+    withYear = parts(from).getUTCFullYear() !== parts(to - 1).getUTCFullYear();
     const within = (a, b) => a < to && b > from;
     const violations = res.violations.filter(v => within(v.from, v.to));
+    if (show !== 'alle' && !violations.some(v => v.sev === show)) show = 'alle';
     current = { d, res, violations };
     const sum = t => res.segs.reduce((n, s) => n + (s.t === t ? Math.max(0, Math.min(to, s.e) - Math.max(from, s.s)) : 0), 0);
-    const count = violations.filter(v => v.sev !== 'OBS').length, obs = violations.length - count;
-    const tile = (v, l) => `<div class="tile"><strong>${v}</strong><span>${l}</span></div>`;
 
-    $('report').innerHTML = controls(d, res) +
-      `<div class="tiles">${tile(count, 'mulige brudd')}${tile(obs, 'forhold å vurdere')}${tile(dur(sum('D')), 'kjøring (t:min)')}${tile(dur(sum('W')), 'annet arbeid (t:min)')}${tile(dur(sum('A')), 'tilgjengelighet (t:min)')}</div>` +
-      violationsHtml(violations) + weeksHtml(res, within) + daysHtml(d, res, from, to, violations) + periodsHtml(res, within) + restsHtml(res, within) + otherHtml(d, from, to) + notes();
+    $('report').innerHTML = controls(d, res, from, to) + resultHtml(violations, sum) + weeksHtml(res, within) + daysHtml(res, from, to, violations) +
+      '<h2 class="more-title">Flere detaljer</h2>' + restsHtml(res, within) + periodsHtml(res, within) + otherHtml(d, from, to) + notes();
   }
 
-  function controls(d, res) {
-    const opts = [...drivers].map(([k, x]) => `<option value="${esc(k)}"${k === selected ? ' selected' : ''}>${esc((x.surname || '') + ', ' + (x.firstNames || ''))}</option>`).join('');
-    const check = (k, l) => `<label class="check"><input type="checkbox" data-opt="${k}"${options[k] ? ' checked' : ''}>${l}</label>`;
-    return `<section><div class="who"><b>${esc(d.firstNames)} ${esc(d.surname)}</b>${isDemo ? '<b>EKSEMPELDATA</b>' : ''}<span>Kort ${esc((NATION[d.nation] || '') + ' ' + (d.cardNumber || ''))}</span>` +
-      (d.expires ? `<span>Utløper ${fDate(d.expires)}</span>` : '') + (res ? `<span>Data ${fBoth(res.start)} – ${fBoth(res.end)}</span>` : '') + `</div>
+  function controls(d, res, from, to) {
+    const name = x => esc(`${x.firstNames || ''} ${x.surname || ''}`.trim() || 'Ukjent fører');
+    const opts = [...drivers].map(([k, x]) => `<option value="${esc(k)}"${k === selected ? ' selected' : ''}>${name(x)}</option>`).join('');
+    const check = (k, l, help) => `<label class="check"><input type="checkbox" data-opt="${k}"${options[k] ? ' checked' : ''}><span>${l}<small>${help}</small></span></label>`;
+    const choice = (v, l) => `<option value="${v}"${String(period) === v ? ' selected' : ''}>${l}</option>`;
+    return `<section><div class="who"><h2>${name(d)}</h2>${isDemo ? '<span class="tag">Eksempel, ikke ekte data</span>' : ''}</div>
+      <p class="muted">${res ? `Viser ${fDate(from)} – ${fDate(to - 1)}. ` : ''}Førerkort ${esc(((/^[A-Z]{2}/.test(d.cardNumber || '') ? '' : NATION[d.nation] || '') + ' ' + (d.cardNumber || '')).trim())}${d.expires ? `, utløper ${fDate(d.expires)}` : ''}.</p>${options.international ? '<p class="muted">To korte ukehviler på rad er regnet som tillatt (internasjonal godstransport).</p>' : ''}${isDemo ? '' : expiry(d.expires)}
       <div class="controls no-print">
-      <label>Fører<select data-ctl="driver">${opts}</select></label>
-      <label>Fra<input type="date" data-ctl="from" value="${range.from || (res ? iso(res.start) : '')}"></label>
-      <label>Til<input type="date" data-ctl="to" value="${range.to || (res ? iso(res.end - 1) : '')}"></label>
-      <label>Tid<select data-ctl="zone"><option value="Europe/Oslo"${options.zone !== 'UTC' ? ' selected' : ''}>Norsk tid</option><option value="UTC"${options.zone === 'UTC' ? ' selected' : ''}>UTC</option></select></label>
-      ${check('unknownAsRest', 'Regn tid uten registrering som hvile')}${check('international', 'Internasjonal godstransport')}${check('bus', 'Leilighetsvis turbuss (15 + 15 min pause)')}
-      </div></section>`;
+      ${drivers.size > 1 ? `<label>Fører<select data-ctl="driver">${opts}</select></label>` : ''}
+      <label>Periode<select data-ctl="period">${choice('alt', 'Alt i filen')}${choice('28', 'Siste 28 dager i filen')}${choice('7', 'Siste 7 dager i filen')}${choice('valgt', 'Velg datoer')}</select></label>
+      ${period === 'valgt' && res ? `<label>Fra<input type="date" data-ctl="from" value="${range.from || iso(res.start)}"></label><label>Til<input type="date" data-ctl="to" value="${range.to || iso(res.end - 1)}"></label>` : ''}
+      </div>
+      <details class="more settings no-print"${openSettings ? ' open' : ''}><summary>Innstillinger</summary>
+      ${check('unknownAsRest', 'Regn tid uten registrering som hvile', 'Vanligvis på. Kortet er ofte ute av fartsskriveren om natten og i helgen.')}
+      ${check('international', 'Tillat to korte ukehviler på rad', 'Gjelder internasjonal godstransport. Slå av for førere som bare kjører i Norge. Minst to av fire ukehviler må fortsatt være på 45 t.')}
+      ${check('bus', 'Turbuss', 'Pausen kan deles i to deler på minst 15 minutter.')}
+      <label class="field">Klokkeslett vises i<select data-ctl="zone"><option value="Europe/Oslo"${options.zone !== 'UTC' ? ' selected' : ''}>Norsk tid</option><option value="UTC"${options.zone === 'UTC' ? ' selected' : ''}>UTC (som i fartsskriveren)</option></select></label>
+      </details></section>`;
   }
 
-  function violationsHtml(list) {
-    const rows = list.map(v => `<tr><td>${sev(v.sev)}</td><td class="when">${fBoth(v.from)}<br><small>til ${fBoth(v.to)}</small></td><td><button class="link" data-go="${v.at || v.from}">${esc(v.text)}</button>${v.unsure ? '<br><small>Bygger på tid uten registrering. Kontroller mot andre opplysninger.</small>' : ''}</td><td class="num">${v.sev === 'OBS' ? '–' : dur(v.value)}</td><td class="num">${dur(v.limit)}</td><td class="when">${v.art}</td></tr>`);
-    return `<section><h2>Mulige brudd</h2>${rows.length ? table(['Alvorlighet', 'Tidsrom', 'Forhold', '>Registrert', '>Krav', 'Hjemmel'], rows) : '<p>Fant ingen brudd i perioden.</p>'}</section>`;
+  /* Varsler når førerkortet til fartsskriveren er utløpt eller snart går ut. */
+  function expiry(t) {
+    if (!t) return '';
+    const left = Math.ceil((t - Date.now() / 60000) / DAY);
+    return left > 60 ? '' : `<p class="msg warn"><b>${left <= 0 ? 'Førerkortet i filen er utløpt.' : `Førerkortet utløper om ${left} ${left === 1 ? 'dag' : 'dager'}.`}</b> Har føreren fått nytt kort, kan du se bort fra dette.</p>`;
+  }
+
+  const moreButton = (key, n, what) => `<button class="no-print all" data-all="${key}">Vis alle ${n} ${what}</button>`;
+
+  /* Svaret først: hvor mange mulige brudd, og hva de er. */
+  function resultHtml(list, sum) {
+    const obs = list.filter(v => v.sev === 'OBS').length, n = list.length - obs;
+    const worst = list.filter(v => v.sev === 'MSI' || v.sev === 'VSI').length;
+    const title = n ? `${n} ${n === 1 ? 'mulig' : 'mulige'} brudd` : 'Fant ingen brudd';
+    const text = [n && worst ? (n === 1 ? 'Det regnes som svært alvorlig.' : `${worst} av dem regnes som svært ${worst === 1 ? 'alvorlig' : 'alvorlige'}.`) : '', obs ? `${obs} forhold må vurderes.` : '', !n && !obs ? 'Kjøring, pauser og hvile er innenfor reglene som kontrolleres.' : ''].filter(Boolean).join(' ');
+    const fact = (t, l) => `<div><dt>${l}</dt><dd>${tid(sum(t))}</dd></div>`;
+    const chip = (k, l, c) => `<button data-show="${k}" aria-pressed="${show === k}">${l} <b>${c}</b></button>`;
+    const groups = ORDER.map(s => [s, list.filter(v => v.sev === s)]).filter(g => g[1].length);
+    const chips = groups.length > 1 ? `<div class="chips no-print" role="group" aria-label="Vis brudd etter alvorlighet">${chip('alle', 'Alle', list.length)}${groups.map(([s, g]) => chip(s, SEV[s][0], g.length)).join('')}</div>` : '';
+    return `<section class="result ${n ? 'bad' : obs ? 'look' : 'good'}"><h2>${title}</h2>${text ? `<p>${text}</p>` : ''}
+      <dl class="facts">${fact('D', 'Kjøring')}${fact('W', 'Annet arbeid')}${fact('A', 'Tilgjengelighet')}</dl></section>` +
+      (list.length ? `<section><h2>${n ? 'Hva er feil?' : 'Hva bør sjekkes?'}</h2>${chips}<div class="cards">${groups.filter(g => show === 'alle' || g[0] === show).flatMap(g => g[1]).map(card).join('')}</div></section>` : '');
+  }
+
+  function card(v) {
+    const f = forklar(v, fSpan), t = v.at || v.from;
+    return `<article class="card ${v.sev}">${sev(v.sev)}<h3>${esc(f.tittel)}</h3><p class="when">${fLong(t)}${v.at ? ', grensen passert kl. ' + fTime(v.at) : ''}</p>
+      <p>${esc(f.hva)}${f.avvik ? ` <b>${f.avvik}.</b>` : ''}</p>${v.unsure ? '<p class="muted">Noe av tiden mangler registrering. Sjekk mot andre opplysninger.</p>' : ''}
+      <div class="foot"><button class="no-print" data-go="${t}">Se dagen</button><details><summary>Hva er regelen?</summary><p>${esc(f.regel)}</p><p class="muted">${v.art} i forordning 561/2006</p></details></div></article>`;
   }
 
   function weeksHtml(res, within) {
-    const rest = w => (w.regular ? 'Normal' : w.reduced ? 'Redusert ' + dur(w.reduced.rest) : w.uncertain || !w.complete ? 'Ufullstendige data' : 'Ingen');
-    const rows = res.weeks.filter(w => within(w.from, w.to)).map(w => `<tr><td>Uke ${weekNo(w.from)}${w.complete ? '' : ' <small>(delvis)</small>'}</td><td class="when">${fDate(w.from)} – ${fDate(w.to - 1)}</td><td class="num">${dur(w.drive)}</td><td class="num">${dur(w.fortnight)}</td><td class="num">${dur(w.work)}</td><td class="num">${dur(w.avail)}</td><td>${rest(w)}</td></tr>`);
-    return `<section><h2>Uker</h2>${table(['Uke', 'Dato', '>Kjøring (maks 56:00)', '>To uker (maks 90:00)', '>Annet arbeid', '>Tilgjengelighet', 'Ukehvil'], rows)}</section>`;
+    const rest = w => (w.regular ? 'Lang ukehvil, minst 45 t' : w.reduced ? `Kort ukehvil, ${tid(w.reduced.rest)}` : w.uncertain || !w.complete ? 'Ukehvilen kan ikke avgjøres, filen mangler data' : 'Fant ingen ukehvil');
+    const meter = (v, max, l) => `<div class="meter${v > max ? ' over' : ''}"><span>${l}</span><i aria-hidden="true"><b style="width:${Math.min(100, v / max * 100)}%"></b></i><span><strong>${tid(v)}</strong> av ${tid(max)}${v > max ? ', over grensen' : ''}</span></div>`;
+    const rows = res.weeks.filter(w => within(w.from, w.to)).reverse().map(w => `<article class="week"><div><h3>Uke ${weekNo(w.from)}</h3><p class="muted">${fDay(w.from)} – ${fDay(w.to - 1)}${w.complete ? '' : '<br>Filen dekker bare deler av uken'}</p></div>
+      <div>${meter(w.drive, 56 * 60, 'Kjøring')}${w.fortnight === undefined ? '' : meter(w.fortnight, 90 * 60, 'Med uken før')}</div><p>${rest(w)}</p></article>`);
+    return `<section><h2>Uke for uke</h2>${(allWeeks ? rows : rows.slice(0, 6)).join('')}${!allWeeks && rows.length > 6 ? moreButton('weeks', rows.length, 'ukene') : ''}</section>`;
   }
 
-  function daysHtml(d, res, from, to, violations) {
+  function daysHtml(res, from, to, violations) {
     const out = [];
-    let i = 0;
+    let i = 0, hidden = 0;
     for (let a = Regler.dayStart(Math.max(from, res.start), options.zone); a < Math.min(to, res.end);) {
       const b = Regler.dayStart(a + DAY + 720, options.zone), len = b - a;
       while (i < res.segs.length && res.segs[i].e <= a) i++;
@@ -116,36 +160,43 @@
       for (let k = i; k < res.segs.length && res.segs[k].s < b; k++) {
         const s = res.segs[k], x = Math.max(a, s.s), y = Math.min(b, s.e);
         if (s.t === 'D' && !s.ute) drive += y - x;
-        bars += `<span class="seg ${s.t}" style="left:${(x - a) / len * 100}%;width:${(y - x) / len * 100}%" data-tip="${label(s)}\n${fTime(s.s)}–${fTime(s.e)} (${dur(s.e - s.s)})"></span>`;
+        bars += `<span class="seg ${s.t}" style="left:${(x - a) / len * 100}%;width:${(y - x) / len * 100}%" data-tip="${label(s)}\n${fTime(s.s)}–${fTime(s.e)} (${tid(s.e - s.s)})"></span>`;
       }
       const hits = violations.filter(v => { const t = v.at || v.from; return t >= a && t < b; });
-      out.push(`<details class="day" data-from="${a}" data-to="${b}"><summary><span>${weekday(a)} ${fDate(a)}</span><span class="bar" role="img" aria-label="Kjøring ${dur(drive)}. Åpne for liste.">${bars}</span><span>Kjøring ${dur(drive)}</span><span class="badges">${[...new Set(hits.map(v => v.sev))].map(s => sev(s, false)).join('')}</span></summary><div class="list"></div></details>`);
+      if (onlyHits && !hits.length) hidden++;
+      else out.push(`<details class="day" data-from="${a}" data-to="${b}"><summary><span class="date">${weekday(a)}. ${fDay(a)}</span><span class="bar" aria-hidden="true">${bars}</span><span class="sum">${drive ? 'Kjørte ' + tid(drive) : 'Ingen kjøring'}</span><span class="hits">${hits.length ? hits.length + ' å se på' : ''}</span></summary>
+        <div class="open">${hits.map(v => `<p>${sev(v.sev)}: ${esc(forklar(v, fSpan).tittel)}</p>`).join('')}<div class="list"></div></div></details>`);
       a = b;
     }
     out.reverse();
+    const total = out.length, cut = !allDays && !onlyHits && total > 31;
+    if (cut) out.length = 28;
     const legend = Object.keys(NAMES).map(k => `<span><i class="${k}"></i>${NAMES[k]}</span>`).join('');
-    const axis = '<div class="axis"><span></span><span class="ticks">' + [0, 3, 6, 9, 12, 15, 18, 21, 24].map(h => `<span>${pad(h)}</span>`).join('') + '</span></div>';
-    return `<section><h2>Døgn</h2><div class="legend">${legend}</div><div class="days">${axis}${out.join('')}</div></section>`;
+    const axis = '<div class="axis" aria-hidden="true"><span class="ticks">' + [0, 3, 6, 9, 12, 15, 18, 21, 24].map(h => `<span>${pad(h)}</span>`).join('') + '</span></div>';
+    const any = violations.length ? `<label class="check no-print"><input type="checkbox" data-hits${onlyHits ? ' checked' : ''}><span>Vis bare dager med noe å se på</span></label>` : '';
+    return `<section><h2>Dag for dag</h2><p class="muted">Hver linje er ett døgn fra kl. 00 til 24. Trykk på en dag for å se klokkeslettene.</p>${any}<div class="legend">${legend}</div><div class="days">${axis}${out.join('') || '<p class="muted">Ingen dager å vise i perioden.</p>'}</div>${cut ? moreButton('days', total, 'dagene') : ''}${hidden ? `<p class="muted">${hidden} ${hidden === 1 ? 'dag' : 'dager'} uten funn er skjult.</p>` : ''}</section>`;
   }
 
-  const label = s => NAMES[s.t] + (s.ute ? ' (ute av virkeområdet)' : '') + (s.crew ? ' – to førere' : '') + (s.co ? ', medfører' : '') + (s.manual ? ' – manuelt registrert' : '');
+  const label = s => NAMES[s.t] + (s.ute ? ' (utenfor reglene)' : '') + (s.crew ? ' – to førere' : '') + (s.co ? ', medfører' : '') + (s.manual ? ' – lagt inn for hånd' : '');
 
   function dayList(el) {
     const a = +el.dataset.from, b = +el.dataset.to;
-    const rows = current.res.segs.filter(s => s.e > a && s.s < b).map(s => `<tr><td class="when">${s.s < a ? '← ' : ''}${fTime(Math.max(a, s.s))}–${s.e >= b ? '24:00' : fTime(s.e)}</td><td>${label(s)}</td><td class="num">${dur(Math.min(b, s.e) - Math.max(a, s.s))}</td></tr>`);
-    el.querySelector('.list').innerHTML = table(['Tid', 'Aktivitet', '>Varighet'], rows);
+    const rows = current.res.segs.filter(s => s.e > a && s.s < b).map(s => `<tr><td class="when">${fTime(Math.max(a, s.s))}–${s.e >= b ? '24:00' : fTime(s.e)}</td><td>${label(s)}</td><td class="num">${tid(Math.min(b, s.e) - Math.max(a, s.s))}</td></tr>`);
+    el.querySelector('.list').innerHTML = table(['Klokkeslett', 'Hva', '>Hvor lenge'], rows);
   }
 
+  const box = (t, h, attr = '') => `<section class="fold"><details class="more"${attr}><summary>${t}</summary>${h}</details></section>`;
+
   function periodsHtml(res, within) {
-    const kind = { normal: 'Normal', redusert: 'Redusert', delt: 'Delt (3 + 9)', ukehvil: 'Går over i ukehvil', 'for kort': 'For kort' };
-    const rows = res.periods.filter(p => within(p.from, p.to)).map(p => `<tr><td class="when">${fBoth(p.from)}</td><td class="when">${p.open ? 'Ikke avsluttet' : fBoth(p.to)}</td><td class="num">${dur(p.drive)}${p.extended ? ' *' : ''}</td><td class="num">${dur(p.work)}</td><td class="num">${dur(p.rest)}</td><td class="num">${dur(p.inWindow)}</td><td>${kind[p.restKind] || 'Ikke vurdert'}</td><td>${p.crew ? 'Ja' : ''}</td></tr>`);
-    return `<section><details class="more"><summary>Daglige arbeidsperioder og døgnhvil</summary>${table(['Start', 'Slutt', '>Kjøring', '>Annet arbeid', '>Hvil etterpå', '>Hvil innen fristen', 'Døgnhvil', 'To førere'], rows)}<p class="notes">* Over 9 timer; bruker en av ukens to utvidelser.</p></details></section>`;
+    const kind = { normal: 'Vanlig, minst 11 t', redusert: 'Kort, minst 9 t', delt: 'Delt, 3 t + 9 t', ukehvil: 'Gikk over i ukehvil', 'for kort': 'For kort' };
+    const rows = res.periods.filter(p => within(p.from, p.to)).map(p => `<tr><td class="when">${fBoth(p.from)}</td><td class="when">${p.open ? 'Ikke avsluttet' : fBoth(p.to)}</td><td class="num">${tid(p.drive)}${p.extended ? ' *' : ''}</td><td class="num">${tid(p.work)}</td><td class="num">${tid(p.rest)}</td><td class="num">${tid(p.inWindow)}</td><td>${kind[p.restKind] || 'Ikke vurdert'}</td><td>${p.crew ? 'Ja' : ''}</td></tr>`);
+    return box('Arbeidsdager og døgnhvil', table(['Start', 'Slutt', '>Kjøring', '>Annet arbeid', '>Hvil etterpå', '>Hvil innen fristen', 'Døgnhvil', 'To førere'], rows) + '<p class="notes">* Over 9 timer. Bruker én av ukens to dager med inntil 10 timer.</p>');
   }
 
   function restsHtml(res, within) {
-    const comp = r => (r.comp === 'funnet' ? `${dur(r.need)} – mulig kompensasjon fra ${fBoth(r.compAt)}` : r.comp ? `${dur(r.need)} – ${r.comp}, frist ${fBoth(r.deadline)}` : '');
-    const rows = res.weeklyRests.filter(r => within(r.from, r.to)).map(r => `<tr><td class="when">${fBoth(r.from)}</td><td class="when">${fBoth(r.to)}</td><td class="num">${dur(r.rest)}</td><td>${r.regular ? 'Normal' : r.truncated ? 'Avkortet av dataene' : 'Redusert'}</td><td>${comp(r)}</td></tr>`);
-    return `<section><details class="more" open><summary>Ukehviler og kompensasjon</summary>${table(['Fra', 'Til', '>Varighet', 'Type', 'Kompensasjon'], rows)}</details></section>`;
+    const comp = r => (r.comp === 'funnet' ? `${tid(r.need)} ser ut til å være tatt igjen fra ${fBoth(r.compAt)}` : r.comp === 'mangler' ? `${tid(r.need)} er ikke tatt igjen, fristen var ${fBoth(r.deadline)}` : r.comp ? `${tid(r.need)} må tas igjen innen ${fBoth(r.deadline)}` : '');
+    const rows = res.weeklyRests.filter(r => within(r.from, r.to)).map(r => `<tr><td class="when">${fBoth(r.from)}</td><td class="when">${fBoth(r.to)}</td><td class="num">${dogn(r.rest)}</td><td>${r.regular ? 'Lang' : r.truncated ? 'Usikker, filen starter eller slutter her' : 'Kort'}</td><td>${comp(r)}</td></tr>`);
+    return box('Ukehviler', table(['Fra', 'Til', '>Hvor lenge', 'Type', 'Timer som må tas igjen'], rows), ' data-print');
   }
 
   function otherHtml(d, from, to) {
@@ -154,12 +205,10 @@
     const pl = [...d.places.map(p => ({ t: p.time, x: PLACE[p.type] || 'Type ' + p.type, c: NATION[p.country] || '' })), ...d.conditions.map(c => ({ t: c.time, x: COND[c.type] || 'Type ' + c.type, c: '' }))]
       .filter(p => on(p.t)).sort((a, b) => a.t - b.t).map(p => `<tr><td class="when">${fBoth(p.t)}</td><td>${esc(p.x)}</td><td>${p.c}</td></tr>`);
     const ev = d.events.filter(e => on(e.begin)).map(e => `<tr><td class="when">${fBoth(e.begin)}</td><td class="when">${fBoth(e.end)}</td><td>${e.kind}</td><td>${esc(EVENTS[e.code] || 'Kode 0x' + e.code.toString(16).padStart(2, '0'))}</td><td>${esc(reg(e.reg))}</td></tr>`);
-    const box = (t, h) => `<section><details class="more"><summary>${t}</summary>${h}</details></section>`;
-    return box('Kjøretøy', table(['Kjennemerke', 'Fra', 'Til', '>Km'], veh)) + box('Steder, ferge og ute av virkeområdet', table(['Tid', 'Registrering', 'Land'], pl)) + box('Hendelser og feil', table(['Fra', 'Til', 'Type', 'Beskrivelse', 'Kjøretøy'], ev));
+    return box('Kjøretøy og kilometer', table(['Bil', 'Fra', 'Til', '>Km'], veh)) + box('Start, slutt og ferge', table(['Tid', 'Registrering', 'Land'], pl)) + box('Feilmeldinger fra fartsskriveren', table(['Fra', 'Til', 'Type', 'Beskrivelse', 'Bil'], ev));
   }
 
-  const notes = () => `<p class="notes">Resultatet er veiledende og er ikke en juridisk avgjørelse. Digitale signaturer i filene kontrolleres ikke. Unntak etter art. 12 og nasjonale unntak vurderes ikke automatisk, og arbeidstidsreglene kontrolleres ikke.</p>`;
-
+  const notes = () => `<p class="notes">Resultatet er veiledende og ikke en juridisk avgjørelse. Programmet kontrollerer ikke arbeidstid, digitale signaturer, unntak ved uforutsette forhold (art. 12) eller nasjonale unntak.</p>`;
   function exportCsv() {
     if (!current) return;
     const cell = s => { s = String(s ?? ''); if (/^[=+\-@]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
@@ -172,12 +221,14 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   }
 
-  $('pick').onclick = () => $('file').click();
+  $('pick').onclick = $('start').onclick = () => $('file').click();
   $('file').onchange = e => { openFiles(e.target.files).then(() => { e.target.value = ''; }); };
   $('demo').onclick = () => { reset(); take(Demo.demoFile(), 'Eksempel'); isDemo = true; render(); };
   $('clear').onclick = () => { reset(); render(); };
   $('csv').onclick = exportCsv;
   $('print').onclick = () => window.print();
+  addEventListener('beforeprint', () => document.querySelectorAll('[data-print]:not([open])').forEach(e => { e.open = true; e.dataset.print = 'lukk'; }));
+  addEventListener('afterprint', () => document.querySelectorAll('[data-print="lukk"]').forEach(e => { e.open = false; e.dataset.print = ''; }));
 
   let depth = 0;
   addEventListener('dragenter', e => { e.preventDefault(); depth++; document.body.classList.add('dragging'); });
@@ -188,21 +239,31 @@
   $('report').addEventListener('change', e => {
     const t = e.target;
     if (t.dataset.opt) options[t.dataset.opt] = t.checked;
-    else if (t.dataset.ctl === 'driver') { selected = t.value; range = { from: '', to: '' }; }
+    else if ('hits' in t.dataset) onlyHits = t.checked;
+    else if (t.dataset.ctl === 'driver') { selected = t.value; range = { from: '', to: '' }; show = 'alle'; }
+    else if (t.dataset.ctl === 'period') period = t.value;
     else if (t.dataset.ctl === 'zone') options.zone = t.value;
     else if (t.dataset.ctl) range[t.dataset.ctl] = t.value;
     else return;
+    const key = t.dataset.opt ? `[data-opt="${t.dataset.opt}"]` : t.dataset.ctl ? `[data-ctl="${t.dataset.ctl}"]` : '[data-hits]';
     render();
+    document.querySelector(key)?.focus({ preventScroll: true });
   });
   $('report').addEventListener('click', e => {
+    const chip = e.target.closest('[data-show]');
+    if (chip) { show = chip.dataset.show; render(); document.querySelector(`[data-show="${show}"]`)?.focus({ preventScroll: true }); return; }
+    const more = e.target.closest('[data-all]');
+    if (more) { if (more.dataset.all === 'weeks') allWeeks = true; else allDays = true; render(); return; }
     const b = e.target.closest('[data-go]');
     if (!b) return;
-    const all = [...document.querySelectorAll('.day')], t = +b.dataset.go;
-    const el = all.find(x => t >= +x.dataset.from && t < +x.dataset.to) || all[all.length - 1];
+    const t = +b.dataset.go, find = () => all.find(x => t >= +x.dataset.from && t < +x.dataset.to);
+    let all = [...document.querySelectorAll('.day')];
+    if (!find() && !allDays) { allDays = true; render(); all = [...document.querySelectorAll('.day')]; }
+    const el = find() || all[all.length - 1];
     all.forEach(x => x.classList.toggle('hit', x === el));
     el.open = true; el.scrollIntoView({ block: 'center' });
   });
-  $('report').addEventListener('toggle', e => { if (e.target.classList.contains('day') && e.target.open) dayList(e.target); }, true);
+  $('report').addEventListener('toggle', e => { if (e.target.classList.contains('settings')) openSettings = e.target.open; if (e.target.classList.contains('day') && e.target.open) dayList(e.target); }, true);
 
   const tip = $('tip');
   addEventListener('pointermove', e => {

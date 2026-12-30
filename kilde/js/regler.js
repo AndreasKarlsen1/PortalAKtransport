@@ -279,12 +279,14 @@
         six(ref, ongoing, true);
       }
 
-      // Knytt hviler til uker. En hvil over ukeskiftet kan telles i én av ukene.
+      // Knytt hviler til uker. En hvil over ukeskiftet kan telles i én av ukene,
+      // men er den lang nok til en egen ukehvil på 45 t i hver uke, dekker den alle.
       const overlap = (b, w) => Math.min(b.e, w.to) - Math.max(b.s, w.from);
       for (const r of result.weeklyRests.filter(x => x.regular)) {
         const touched = weeks.filter(w => overlap(r.block, w) > 0);
         const full = touched.filter(w => overlap(r.block, w) >= LIMITS.weeklyRest);
-        if (full.length) full.forEach(w => { w.regular = true; });
+        if (r.rest >= touched.length * LIMITS.weeklyRest) touched.forEach(w => { w.regular = true; });
+        else if (full.length) full.forEach(w => { w.regular = true; });
         else (touched.find(w => !w.regular) || touched[0]).regular = true;
       }
       for (const r of result.weeklyRests.filter(x => !x.regular)) {

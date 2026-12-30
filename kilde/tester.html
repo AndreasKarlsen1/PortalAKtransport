@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="nb"><head><meta charset="utf-8"><title>Tester</title></head>
 <body><h1>Tester</h1><pre id="out"></pre>
-<script src="js/ddd.js"></script><script src="js/regler.js"></script><script src="js/demo.js"></script>
+<script src="js/ddd.js"></script><script src="js/regler.js"></script><script src="js/demo.js"></script><script src="js/tekst.js"></script>
 <script>
 'use strict';
 const lines = []; let failed = 0, n = 0;
@@ -64,6 +64,14 @@ const REDUCED = [480, 480, 480, 480, 480, 480, 0]; // 6:00–14:45 lørdag -> 39
 test('to reduserte ukehviler på rad', () => { const r = run(days([480, 480, 480, 480, 480, 0, 0, ...REDUCED, ...REDUCED, 480])); eq(found(r, 'ukehvil'), [['SI', 2355]]); });
 test('internasjonal gods tillater to reduserte på rad', () => { const N = [480, 480, 480, 480, 480, 0, 0]; eq(found(run(days([...N, ...REDUCED, ...REDUCED, ...N, 480]), { international: true }), 'ukehvil'), []); });
 test('internasjonal gods: tre på rad er brudd', () => { const N = [480, 480, 480, 480, 480, 0, 0]; eq(found(run(days([...N, ...REDUCED, ...REDUCED, ...REDUCED, ...N, 480]), { international: true }), 'ukehvil').length > 0, true); });
+test('langt fri over ukeskiftet dekker begge ukene', () => { // fri fra lørdag 14:45 til mandag ni dager etter
+  const N = [480, 480, 480, 480, 480, 0, 0], r = run(days([...N, ...REDUCED, ...REDUCED, 0, 0, 0, 0, 0, 0, 0, ...N, 480]));
+  eq(found(r, 'ukehvil'), []); eq(r.weeks.map(w => w.regular).slice(1, 4), [false, true, true]);
+});
+test('hvil under 90 t over ukeskiftet dekker bare én uke', () => {
+  const N = [480, 480, 480, 480, 480, 0, 0], r = run(days([...N, ...REDUCED, ...REDUCED.slice(0, 6), 0, 0, 480, 480, 480, 480, 480, ...N]));
+  eq(r.weeks.map(w => w.regular).slice(2, 4).filter(Boolean).length, 1);
+});
 test('mer enn seks døgn uten ukehvil', () => eq(found(run(days([0, 480, 480, 480, 480, 480, 480, 480, 0, 0])), 'ukehvil').length, 1));
 test('kompensasjon finnes i forlenget helg', () => { const N = [480, 480, 480, 480, 480, 0, 0]; const r = run(days([...N, ...REDUCED, ...N, 480])); eq(r.weeklyRests.filter(x => !x.regular).map(x => x.comp), ['funnet']); });
 test('manglende kompensasjon varsles etter fristen', () => { // korte netter (9:00–9:30) og knappe helger
@@ -144,6 +152,22 @@ test('eksempelfilen gir forventede bruddtyper', () => {
   const d = [...load(Demo.demoFile()).values()][0]; const r = Regler.analyze(DDD.timeline(d), d.conditions);
   lines.push('      ' + r.violations.map(v => v.rule + ' ' + v.sev + ' ' + v.value).join(' | '));
   eq(['pause', 'døgnhvil', 'daglig kjøretid'].every(x => r.violations.some(v => v.rule === x)), true);
+});
+
+/* ---- Forklaringer ---- */
+const why = (r, rule) => { const v = r.violations.find(x => x.rule === rule); const f = Tekst.forklar(v, t => 'T' + (t - MON)); return (f.hva + ' | ' + f.avvik).replace(/\u00a0/g, ' '); };
+test('tid skrives i timer og minutter', () => eq([0, 45, 60, 310, null].map(Tekst.tid).map(s => s.replace(/\u00a0/g, ' ')), ['0 min', '45 min', '1 t', '5 t 10 min', '–']));
+test('pause forklares', () => eq(why(run([['R', 600], ['D', 300], ['R', 700]]), 'pause'), 'Kjørte 5 t uten godkjent pause. Grensen er 4 t 30 min. | 30 min for mye'));
+test('daglig kjøring forklares med riktig grense', () => { eq(why(run(days([630, 0])), 'daglig kjøretid'), 'Kjørte 10 t 30 min. Grensen er 10 t. | 30 min for mye'); eq(why(run(days([600, 600, 570, 0])), 'daglig kjøretid'), 'Kjørte 9 t 30 min. Grensen var 9 t, fordi ukens to dager med inntil 10 t var brukt opp. | 30 min for mye'); });
+test('døgnhvil forklares med riktig krav', () => {
+  eq(why(run([['R', 600], ...shift(960, 720), ...shift(600, 900)]), 'døgnhvil'), 'Lengste hvile fra T600 til T2040 var 8 t. Kravet var 9 t. | 1 t for lite');
+  const s = shift(900, 540); eq(why(run([['R', 600], ...s, ...s, ...s, ...s, ...shift(600, 900)]), 'døgnhvil').includes('Kravet var 11 t, fordi de tre'), true);
+});
+test('uke, to uker og ukehvil forklares', () => {
+  eq(why(run(days([600, 600, 600, 540, 540, 540, 0])), 'ukentlig kjøretid'), 'Kjørte 57 t denne uken. Grensen er 56 t. | 1 t for mye');
+  eq(why(run(days([540, 540, 540, 540, 540, 0, 0, 540, 540, 540, 540, 570, 0, 0])), 'to ukers kjøretid'), 'Kjørte 90 t 30 min på to uker etter hverandre. Grensen er 90 t. | 30 min for mye');
+  eq(why(run(days([0, 480, 480, 480, 480, 480, 480, 480, 0, 0])), 'ukehvil').startsWith('Det gikk 6 døgn '), true);
+  eq(why(run(days([480, 480, 480, 480, 480, 0, 0, ...REDUCED, ...REDUCED, 480])), 'ukehvil'), 'Ingen normal ukehvil (45 t) i to uker på rad. Den lengste korte ukehvilen var 39 t 15 min. | 5 t 45 min for lite');
 });
 document.getElementById('out').textContent = `${n - failed} av ${n} bestått\n\n` + lines.join('\n');
 document.title = failed ? failed + ' feil' : 'Alle bestått';

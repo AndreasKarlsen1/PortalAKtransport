@@ -11,22 +11,23 @@
 <header class="top">
   <div>
     <h1>Kjøre- og hviletid</h1>
-    <p class="muted">Leser DDD-filer fra førerkort og fartsskriver. Alt skjer på denne maskinen.</p>
+    <p class="muted">Sjekk om føreren har fulgt reglene for kjøring, pauser og hvile.</p>
   </div>
   <div class="actions no-print">
-    <button id="pick" class="primary">Åpne DDD-filer</button>
-    <button id="demo">Vis eksempel</button>
-    <button id="csv" hidden>Eksporter brudd (CSV)</button>
-    <button id="print" hidden>Skriv ut rapport</button>
-    <button id="clear" hidden>Tøm</button>
+    <button id="pick" class="primary" hidden>Legg til flere filer</button>
+    <button id="print" hidden>Skriv ut</button>
+    <button id="csv" hidden>Last ned til Excel</button>
+    <button id="clear" hidden>Start på nytt</button>
     <input id="file" type="file" multiple accept=".ddd,.tgd,.c1b,.v1b,.esm,.DDD,.TGD,.C1B,.V1B,.ESM" hidden>
   </div>
 </header>
 <main>
   <div id="messages" role="status"></div>
   <section id="empty" class="drop">
-    <h2>Slipp DDD-filer her</h2>
-    <p>Du kan åpne flere filer samtidig. Filer fra samme fører slås sammen.</p>
+    <h2>Velg filene du vil sjekke</h2>
+    <p>Hent dem fra førerkortet eller fartsskriveren. Filnavnet slutter ofte på .ddd.</p>
+    <div class="actions"><button id="start" class="primary">Velg filer</button><button id="demo">Se et eksempel</button></div>
+    <p class="muted">Du kan også dra filene hit. Velger du flere filer fra samme fører, slås de sammen.<br>Filene blir på denne maskinen og lastes ikke opp.</p>
   </section>
   <div id="report" hidden></div>
 </main>
@@ -34,6 +35,7 @@
 <script src="js/ddd.js"></script>
 <script src="js/regler.js"></script>
 <script src="js/demo.js"></script>
+<script src="js/tekst.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>
