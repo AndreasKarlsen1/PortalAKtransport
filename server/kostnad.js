@@ -1,13 +1,13 @@
 'use strict';
 // Regner ut hva en lastebil koster per måned og per kilometer. Alle beløp er uten mva.
-const FAST = { leasing: 'Leasing, lån eller verditap', forsikring: 'Forsikring', avgifter: 'Avgifter', annet: 'Parkering, GPS og annet' };
+const FAST = { leasing: 'Leasing, lån eller verditap', tralle: 'Tralle', forsikring: 'Forsikring', avgifter: 'Avgifter', annet: 'Parkering, GPS og annet' };
 const KALKYLE = {
   ...Object.fromEntries(Object.entries(FAST).map(([k, l]) => [k, l + ', kr per måned'])),
   km: 'Kilometer per måned', forbruk: 'Diesel, liter per mil', dieselpris: 'Diesel, kr per liter', dekk: 'Dekk, kr per km', service: 'Service og reparasjoner, kr per km',
   bom: 'Bom og ferge, kr per måned', sjafor: 'Lønn, kr per måned (med feriepenger og arbeidsgiveravgift)', diett: 'Diett, kr per måned'
 };
 // Beløpene som er like store hver måned, med korte navn til tabellen per km.
-const FASTE_BELOP = { leasing: 'Leasing', forsikring: 'Forsikring', avgifter: 'Avgifter', annet: 'Annet', bom: 'Bom og ferge', sjafor: 'Lønn', diett: 'Diett' };
+const FASTE_BELOP = { leasing: 'Leasing', tralle: 'Tralle', forsikring: 'Forsikring', avgifter: 'Avgifter', annet: 'Annet', bom: 'Bom og ferge', sjafor: 'Lønn', diett: 'Diett' };
 const MANED = { km: 'Kilometer kjørt', diesel: 'Diesel og AdBlue, kr', verksted: 'Dekk, service og reparasjoner, kr', bom: 'Bom og ferge, kr' };
 const MAKS = 10_000_000;
 

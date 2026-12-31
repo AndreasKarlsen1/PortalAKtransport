@@ -432,6 +432,7 @@ test('bilkostnader regnes riktig', () => {
   const v = { leasing: 15000, forsikring: 5000, avgifter: 1000, annet: 4000, km: 8000, forbruk: 3, dieselpris: 20, dekk: 0.25, service: 0.5, bom: 9000, sjafor: 60000 };
   assert.deepEqual(regnKalkyle(v), { fast: 25000, diesel: 48000, dekk: 2000, service: 4000, bom: 9000, bil: 88000, sjafor: 60000, sum: 148000, bilPerKm: 11, sumPerKm: 18.5, driftPerKm: 9.875 });
   assert.equal(regnKalkyle({}).sum, 0); assert.equal(regnKalkyle({ leasing: 1 }).bilPerKm, null, 'deler ikke på null km');
+  assert.equal(regnKalkyle({ ...v, tralle: 3000 }).fast, 28000, 'tralle er en fast kostnad'); assert.equal(fasteBelop({ leasing: 2000, tralle: 3000 }, 0).sum, 5000);
   assert.equal(regnKalkyle({ ...v, diett: 4000 }).sjafor, 64000); assert.equal(regnKalkyle({ ...v, diett: 4000 }).sumPerKm, 19);
   assert.deepEqual(fasteBelop({ forsikring: 5000, sjafor: 40000, diett: 2500, km: 9, dekk: 1 }, 60000), { deler: { forsikring: 5000, sjafor: 40000, diett: 2500 }, sum: 47500, perKm: 9.5 }); assert.equal(fasteBelop(v, 0).perKm, null);
   assert.deepEqual(regnManed({ km: 1000, diesel: 6000, verksted: 1000, bom: 500, fast: 2500, sjafor: 5000 }), { bil: 10000, sum: 15000, bilPerKm: 10, sumPerKm: 15 });
@@ -459,6 +460,7 @@ test('bilkostnader: bare administrator fører, og tallene lagres', async () => {
   for (const aar of ['x', '-1', '1000001', '0,5']) assert.equal((await send('/kostnader/km', { km: '4,25', aar })).status, 400);
   assert.match(ren(await hent('/kostnader')), /<th>Forsikring<\/th><th>Sum per måned<\/th><\/tr>[^]*<td>AB 55555<\/td><td>1 500 kr<\/td><td><strong>1 500 kr<\/strong><\/td><\/tr>/, 'vises uten km i året også');
   assert.match(ren(await send('/kostnader/km', { km: '4,25', aar: '90 000' })), /Ved 90 000 km i året koster hver bil 31 875 kr per måned[^]*<th>Sum per måned<\/th><th>Sum per km<\/th>[^]*<td>AB 55555<\/td><td>1 500 kr<\/td><td><strong>1 500 kr<\/strong><\/td><td>0,20 kr/);
+  assert.match(ren(await send(url, { tralle: '2 500' })), /Tralle<\/dt><dd>2 500 kr/); assert.match((await hent(url)).text, /name="tralle"[^>]*value="2500"/);
   await send(url, { forsikring: '1500', sjafor: '30 000', diett: '3000' });
   assert.match(ren(await hent(url)), /Forsikring<\/dt><dd>1 500 kr<\/dd><dt>Lønn<\/dt><dd>30 000 kr<\/dd><dt>Diett<\/dt><dd>3 000 kr<\/dd><dt class="big">Sum per måned<\/dt><dd class="big">34 500 kr<\/dd><dt>Per km ved 90 000 km i året<\/dt><dd>4,60 kr/);
   o = ren(await send('/kostnader/km', { km: String(sats + 1) })); assert.match(o, /name="aar"[^>]*value="90000"/); assert.match(o, /Satsen er 1,00 kr for lav per km/);
