@@ -28,11 +28,10 @@ const fast = v => Object.keys(FAST).reduce((n, k) => n + (v[k] || 0), 0);
 
 const forer = v => (v.sjafor || 0) + (v.diett || 0);
 
-// Fordeler de faste beløpene på kilometerne bilen kjører i året.
-function perKmIAret(v, kmIAret) {
-  if (!(kmIAret > 0)) return null;
-  const deler = Object.fromEntries(Object.keys(FASTE_BELOP).filter(k => v[k]).map(k => [k, v[k] * 12 / kmIAret]));
-  return { deler, sum: Object.values(deler).reduce((a, b) => a + b, 0) };
+// De faste beløpene per måned, summen, og hva summen blir per km når bilen kjører kmIAret i året.
+function fasteBelop(v, kmIAret) {
+  const deler = Object.fromEntries(Object.keys(FASTE_BELOP).filter(k => v[k]).map(k => [k, v[k]])), sum = Object.values(deler).reduce((a, b) => a + b, 0);
+  return { deler, sum, perKm: per(sum * 12, kmIAret) };
 }
 
 function regnKalkyle(v) {
@@ -46,4 +45,4 @@ function regnManed(m) {
   return { bil, sum, bilPerKm: per(bil, m.km), sumPerKm: per(sum, m.km) };
 }
 
-module.exports = { FAST, KALKYLE, FASTE_BELOP, MANED, lesTall, lesReg, fast, forer, perKmIAret, regnKalkyle, regnManed };
+module.exports = { FAST, KALKYLE, FASTE_BELOP, MANED, lesTall, lesReg, fast, forer, fasteBelop, regnKalkyle, regnManed };
