@@ -241,19 +241,20 @@ const show0 = n => n ? String(n).replace('.', ',') : '';
 const versusRate = (cost, rate) => rate >= cost ? `Det er ${krKm(rate - cost)} til overs per km.` : `Satsen er ${krKm(cost - rate)} for lav per km.`;
 const hasNumbers = t => kost.regnKalkyle(t.data).sumPerKm > 0; // uten kilometer finnes ingen egen kostnad per km
 
-// Forsikringen fordelt på det bilen kjører i et vanlig år.
-const insurancePerKm = (t, year) => t.data.forsikring && year ? t.data.forsikring * 12 / year : null;
 
 function costPage(me, trucks, suggested, common, year, kmRate, { error = '', ok = '', reg = '', km = null, aar = null } = {}) {
   const rows = trucks.map(t => {
     const c = kost.regnKalkyle(t.data), last = t.months[0], m = last && kost.regnManed(last);
-    return `<tr><td><a href="/kostnader/${t.id}">${esc(t.reg)}</a></td><td>${c.sum ? kr(c.sum) : 'Ikke fylt ut'}</td>${hasNumbers(t) ? `<td>${krKm(c.bilPerKm)}</td><td>${krKm(c.sumPerKm)}</td>` : `<td colspan="2">${common ? krKm(common) + ' (felles)' : '–'}</td>`}<td>${t.data.forsikring ? kr(t.data.forsikring) : '–'}</td><td>${krKm(insurancePerKm(t, year))}</td><td>${last ? `${monthName(last.month)}: ${kr(m.sum)}` : 'Ingen måneder ført'}</td><td>${last ? krKm(m.sumPerKm) : '–'}</td></tr>`;
+    return `<tr><td><a href="/kostnader/${t.id}">${esc(t.reg)}</a></td><td>${c.sum ? kr(c.sum) : 'Ikke fylt ut'}</td>${hasNumbers(t) ? `<td>${krKm(c.bilPerKm)}</td><td>${krKm(c.sumPerKm)}</td>` : `<td colspan="2">${common ? krKm(common) + ' (felles)' : '–'}</td>`}<td>${last ? `${monthName(last.month)}: ${kr(m.sum)}` : 'Ingen måneder ført'}</td><td>${last ? krKm(m.sumPerKm) : '–'}</td></tr>`;
   }).join('');
+  const shares = trucks.map(t => kost.perKmIAret(t.data, year)), used = Object.keys(kost.FASTE_BELOP).filter(k => shares.some(s => s?.deler[k]));
+  const perKm = used.length ? `<h2>Faste beløp per km ved ${nok(year)} km i året</h2><p class="muted">Beløpet per måned ganger 12, delt på kilometer per år. Diesel, dekk og service kommer i tillegg.</p>
+<div class="wrap"><table><thead><tr><th>Lastebil</th>${used.map(k => `<th>${kost.FASTE_BELOP[k]}</th>`).join('')}<th>Sum per km</th></tr></thead><tbody>${trucks.map((t, i) => `<tr><td>${esc(t.reg)}</td>${used.map(k => `<td>${krKm(shares[i].deler[k] ?? null)}</td>`).join('')}<td><strong>${krKm(shares[i].sum)}</strong></td></tr>`).join('')}</tbody></table></div>` : '';
   return html('Bilkostnader', `${topBar(me)}<main class="page"><h1>Bilkostnader</h1><p class="muted">Hva hver lastebil koster per måned og per kilometer. Alle beløp er uten mva. Bare administrator ser dem.</p>${note('err', error)}${note('ok', ok)}
-<form class="card" method="post" action="/kostnader/km" autocomplete="off"><h2>Felles tall for lastebilene</h2><p class="muted">Kostnaden per km brukes for biler der du ikke har fylt ut kilometer per måned. Kilometer per år brukes til å regne ut forsikring per km.</p>
+<form class="card" method="post" action="/kostnader/km" autocomplete="off"><h2>Felles tall for lastebilene</h2><p class="muted">Kostnaden per km brukes for biler der du ikke har fylt ut kilometer per måned. Kilometer per år brukes til å fordele faste beløp per km.</p>
 ${numField('felles', 'km', 'Kostnad, kr per km', km ?? show0(common))}${numField('aar', 'aar', 'Kilometer per år for hver bil', aar ?? show0(year))}<button class="go">Lagre</button>
 ${common ? `<p class="${kmRate >= common ? 'ok' : 'err'}">Kostnaden er ${krKm(common)} per km, og satsen for lastebil i Prising er ${krKm(kmRate)}. ${versusRate(common, kmRate)}</p>` : ''}</form>
-${trucks.length ? `<div class="wrap"><table><thead><tr><th>Lastebil</th><th>Beregnet per måned</th><th>Per km uten sjåfør</th><th>Per km med sjåfør</th><th>Forsikring per måned</th><th>Forsikring per km${year ? ` ved ${nok(year)} km i året` : ''}</th><th>Siste førte måned</th><th>Per km</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}
+${trucks.length ? `<div class="wrap"><table><thead><tr><th>Lastebil</th><th>Beregnet per måned</th><th>Per km uten sjåfør</th><th>Per km med sjåfør</th><th>Siste førte måned</th><th>Per km</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}${perKm}
 <form class="card" method="post" action="/kostnader/ny" autocomplete="off"><h2>Legg til en lastebil</h2><label for="reg">Registreringsnummer</label><input id="reg" name="reg" required maxlength="15" value="${esc(reg)}"${suggested.length ? ' list="biler"' : ''}>
 ${suggested.length ? `<datalist id="biler">${suggested.map(s => `<option value="${esc(s)}">`).join('')}</datalist><p class="hint muted">Fra DDD-mappene dine: ${suggested.map(esc).join(', ')}</p>` : ''}<button class="go">Legg til</button></form></main>`);
 }
@@ -264,16 +265,17 @@ function truckPage(me, t, common, year, kmRate, thisMonth, { error = '', ok = ''
   const diff = c.driftPerKm === null ? null : kmRate - c.driftPerKm;
   const shared = common && !hasNumbers(t) ? `<p class="hint">Fyll ut kostnadene og kilometer per måned for å få bilens egen kostnad per km. Til da gjelder den felles kostnaden, ${krKm(common)} per km.</p>` : '';
   const compare = diff === null || !c.fast && !c.diesel ? '' : `<p class="${diff >= 0 ? 'ok' : 'err'}">Kilometersatsen for lastebil i Prising er ${krKm(kmRate)}. Bilen koster ${krKm(c.driftPerKm)} per km uten sjåfør, bom og ferge. ${versusRate(c.driftPerKm, kmRate)}</p>`;
+  const share = kost.perKmIAret(v, year), parts = Object.entries(share?.deler || {});
+  const perKm = parts.length ? `<h2>Faste beløp per km ved ${nok(year)} km i året</h2><dl>${parts.map(([k, n]) => row(kost.FASTE_BELOP[k], krKm(n))).join('') + row('Sum per km', krKm(share.sum), big)}</dl>` : '';
   const mv = (k, d = '') => monthForm ? monthForm.get(k) : d;
   const months = t.months.map(m => { const r = kost.regnManed(m); return `<tr><td>${monthName(m.month)}</td><td>${nok(m.km)}</td><td>${kr(m.fast)}</td><td>${kr(m.diesel)}</td><td>${kr(m.verksted)}</td><td>${kr(m.bom)}</td><td>${kr(m.sjafor)}</td><td><strong>${kr(r.sum)}</strong></td><td>${krKm(r.bilPerKm)}</td><td>${krKm(r.sumPerKm)}</td>
 <td><details><summary>Slett</summary><form method="post" action="/kostnader/${t.id}/slett-maned"><input type="hidden" name="maned" value="${m.month}"><button aria-label="Slett ${monthName(m.month)}">Ja, slett</button></form></details></td></tr>`; }).join('');
   return html(t.reg, `${topBar(me)}<main class="page"><p><a href="/kostnader">Alle lastebiler</a></p><h1>${esc(t.reg)}</h1>${note('err', error)}${note('ok', ok)}
 <div class="cols"><form class="card" method="post" action="/kostnader/${t.id}" autocomplete="off"><h2>Hva koster bilen?</h2><p class="muted">Skriv beløp uten mva. La feltet stå tomt hvis det ikke gjelder.</p>
-<h2 class="hint">Faste kostnader</h2>${inputs(Object.keys(kost.FAST))}<h2 class="hint">Kjøring</h2>${inputs(['km', 'forbruk', 'dieselpris', 'dekk', 'service', 'bom'])}<h2 class="hint">Sjåfør</h2>${inputs(['sjafor'])}<button class="go">Lagre og regn ut</button></form>
+<h2 class="hint">Faste kostnader</h2>${inputs(Object.keys(kost.FAST))}<h2 class="hint">Kjøring</h2>${inputs(['km', 'forbruk', 'dieselpris', 'dekk', 'service', 'bom'])}<h2 class="hint">Sjåfør</h2>${inputs(['sjafor', 'diett'])}<button class="go">Lagre og regn ut</button></form>
 <section class="card"><h2>Beregnet per måned</h2><dl>${row('Faste kostnader', kr(c.fast)) + row('Diesel', kr(c.diesel)) + row('Dekk', kr(c.dekk)) + row('Service og reparasjoner', kr(c.service)) + row('Bom og ferge', kr(c.bom))
-  + row('Bilen uten sjåfør', kr(c.bil)) + row('Sjåfør', kr(c.sjafor)) + row('Sum per måned', kr(c.sum), big) + row('Per km uten sjåfør', krKm(c.bilPerKm)) + row('Per km med sjåfør', krKm(c.sumPerKm), big)
-  + (insurancePerKm(t, year) === null ? '' : row(`Forsikring per km ved ${nok(year)} km i året`, krKm(insurancePerKm(t, year))))}</dl>${shared}${compare}</section></div>
-<form class="card" method="post" action="/kostnader/${t.id}/maned" autocomplete="off"><h2>Før en måned</h2><p class="muted">Skriv det bilen faktisk brukte. Faste kostnader og sjåfør hentes fra skjemaet over. Fører du samme måned på nytt, erstattes den.</p><div class="row">
+  + row('Bilen uten sjåfør', kr(c.bil)) + row('Sjåfør med diett', kr(c.sjafor)) + row('Sum per måned', kr(c.sum), big) + row('Per km uten sjåfør', krKm(c.bilPerKm)) + row('Per km med sjåfør', krKm(c.sumPerKm), big)}</dl>${shared}${compare}${perKm}</section></div>
+<form class="card" method="post" action="/kostnader/${t.id}/maned" autocomplete="off"><h2>Før en måned</h2><p class="muted">Skriv det bilen faktisk brukte. Faste kostnader, lønn og diett hentes fra skjemaet over. Fører du samme måned på nytt, erstattes den.</p><div class="row">
 <div><label for="maned">Måned</label><input id="maned" name="maned" type="month" required max="2100-12" value="${esc(mv('maned', thisMonth))}"></div>${Object.entries(kost.MANED).map(([k, l]) => numField('m-' + k, k, l, mv(k))).join('')}</div><button class="go">Lagre måneden</button></form>
 ${months ? `<div class="wrap"><table><thead><tr><th>Måned</th><th>Km</th><th>Fast</th><th>Diesel</th><th>Dekk og verksted</th><th>Bom og ferge</th><th>Sjåfør</th><th>Sum</th><th>Per km uten sjåfør</th><th>Per km med sjåfør</th><th></th></tr></thead><tbody>${months}</tbody></table></div>` : ''}
 <details class="card"><summary>Slett ${esc(t.reg)}</summary><p class="hint">Bilen og ${t.months.length === 1 ? 'den ene måneden' : `alle ${t.months.length} månedene`} som er ført, blir borte. Det kan ikke angres.</p><form class="drop" method="post" action="/kostnader/${t.id}/slett"><button>Ja, slett bilen</button></form></details></main>`);
@@ -475,7 +477,7 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
       if (!/^20\d\d-(0[1-9]|1[0-2])$/.test(month)) return show(400, { error: 'Velg måned og år, for eksempel 2027-01.', monthForm: f });
       if (bad) return show(400, { error: wrong(bad), monthForm: f });
       run(`INSERT INTO truck_months (truck_id, month, km, diesel, verksted, bom, fast, sjafor) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (truck_id, month) DO UPDATE SET
-        km = excluded.km, diesel = excluded.diesel, verksted = excluded.verksted, bom = excluded.bom, fast = excluded.fast, sjafor = excluded.sjafor`, t.id, month, v.km, v.diesel, v.verksted, v.bom, kost.fast(t.data), t.data.sjafor || 0);
+        km = excluded.km, diesel = excluded.diesel, verksted = excluded.verksted, bom = excluded.bom, fast = excluded.fast, sjafor = excluded.sjafor`, t.id, month, v.km, v.diesel, v.verksted, v.bom, kost.fast(t.data), kost.forer(t.data));
       return show(200, { ok: `${monthName(month)} er lagret.` });
     }
     const { v, bad } = readNumbers(f, kost.KALKYLE);

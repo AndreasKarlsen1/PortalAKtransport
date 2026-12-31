@@ -4,8 +4,10 @@ const FAST = { leasing: 'Leasing, lån eller verditap', forsikring: 'Forsikring'
 const KALKYLE = {
   ...Object.fromEntries(Object.entries(FAST).map(([k, l]) => [k, l + ', kr per måned'])),
   km: 'Kilometer per måned', forbruk: 'Diesel, liter per mil', dieselpris: 'Diesel, kr per liter', dekk: 'Dekk, kr per km', service: 'Service og reparasjoner, kr per km',
-  bom: 'Bom og ferge, kr per måned', sjafor: 'Sjåfør, kr per måned (med feriepenger og arbeidsgiveravgift)'
+  bom: 'Bom og ferge, kr per måned', sjafor: 'Lønn, kr per måned (med feriepenger og arbeidsgiveravgift)', diett: 'Diett, kr per måned'
 };
+// Beløpene som er like store hver måned, med korte navn til tabellen per km.
+const FASTE_BELOP = { leasing: 'Leasing', forsikring: 'Forsikring', avgifter: 'Avgifter', annet: 'Annet', bom: 'Bom og ferge', sjafor: 'Lønn', diett: 'Diett' };
 const MANED = { km: 'Kilometer kjørt', diesel: 'Diesel og AdBlue, kr', verksted: 'Dekk, service og reparasjoner, kr', bom: 'Bom og ferge, kr' };
 const MAKS = 10_000_000;
 
@@ -24,8 +26,17 @@ function lesReg(s) {
 const per = (kr, km) => (km > 0 ? kr / km : null);
 const fast = v => Object.keys(FAST).reduce((n, k) => n + (v[k] || 0), 0);
 
+const forer = v => (v.sjafor || 0) + (v.diett || 0);
+
+// Fordeler de faste beløpene på kilometerne bilen kjører i året.
+function perKmIAret(v, kmIAret) {
+  if (!(kmIAret > 0)) return null;
+  const deler = Object.fromEntries(Object.keys(FASTE_BELOP).filter(k => v[k]).map(k => [k, v[k] * 12 / kmIAret]));
+  return { deler, sum: Object.values(deler).reduce((a, b) => a + b, 0) };
+}
+
 function regnKalkyle(v) {
-  const km = v.km || 0, f = fast(v), diesel = km / 10 * (v.forbruk || 0) * (v.dieselpris || 0), dekk = km * (v.dekk || 0), service = km * (v.service || 0), bom = v.bom || 0, sjafor = v.sjafor || 0;
+  const km = v.km || 0, f = fast(v), diesel = km / 10 * (v.forbruk || 0) * (v.dieselpris || 0), dekk = km * (v.dekk || 0), service = km * (v.service || 0), bom = v.bom || 0, sjafor = forer(v);
   const drift = f + diesel + dekk + service, bil = drift + bom, sum = bil + sjafor;
   return { fast: f, diesel, dekk, service, bom, bil, sjafor, sum, bilPerKm: per(bil, km), sumPerKm: per(sum, km), driftPerKm: per(drift, km) };
 }
@@ -35,4 +46,4 @@ function regnManed(m) {
   return { bil, sum, bilPerKm: per(bil, m.km), sumPerKm: per(sum, m.km) };
 }
 
-module.exports = { FAST, KALKYLE, MANED, lesTall, lesReg, fast, regnKalkyle, regnManed };
+module.exports = { FAST, KALKYLE, FASTE_BELOP, MANED, lesTall, lesReg, fast, forer, perKmIAret, regnKalkyle, regnManed };
