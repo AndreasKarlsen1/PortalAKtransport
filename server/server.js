@@ -77,7 +77,7 @@ button.go{width:100%;height:46px;margin-top:20px;border:0;background:#2370cd;col
 .row{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:0 14px;align-items:end}
 .wrap{overflow-x:auto;background:#fff;border:1px solid #dfe3e8;border-radius:10px}table{width:100%;border-collapse:collapse;min-width:720px}
 th,td{text-align:left;padding:11px 14px;border-bottom:1px solid #eceff2;font-size:15px}th{font-size:13px;color:#5a6470}tr:last-child td{border:0}
-.smal{min-width:0}.smal table{min-width:460px}.smal th,.smal td{padding:9px 8px}.smal td input{min-width:100px}
+.smal{min-width:0}.smal table{min-width:460px}.smal th,.smal td{padding:9px 8px}.smal td input{min-width:100px}.smal small{font-size:12px;color:#5a6470}
 td form{display:inline-block;margin:2px 4px 2px 0}.off{color:#b3261e;font-weight:600}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px}
 .tile{display:block;min-height:190px;color:inherit;text-decoration:none}.tile svg{width:44px;height:44px;display:block;margin-bottom:10px}
@@ -112,7 +112,7 @@ const homePage = u => { const admin = u.role === 'admin'; return html('Startside
 <a class="card tile" href="/prising"><svg viewBox="0 0 44 44" aria-hidden="true"><rect x="7" y="3" width="30" height="38" rx="4" fill="none" stroke="#2370cd" stroke-width="3"/><path d="M13 10h18v7H13z" fill="#2370cd"/><path d="M13 23h4v4h-4zM20 23h4v4h-4zM27 23h4v4h-4zM13 31h4v4h-4zM20 31h4v4h-4zM27 31h4v4h-4z" fill="#8a939e"/></svg><h2>Prising</h2><p class="muted">Regn ut pris for lastebil eller varebil.</p></a>
 ${admin ? `<a class="card tile" href="/timelister"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#8a939e" stroke-width="3" stroke-linejoin="round"/><circle cx="22" cy="25" r="8" fill="#2370cd"/><path d="M22 20v5l4 2" fill="none" stroke="#fff" stroke-width="2"/></svg><h2>Timelister</h2><p class="muted">Mapper med timelister. Bare administrator ser dem.</p></a>
 <a class="card tile" href="/kostnader"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M2 11h24v20H2zM26 18h9l7 7v6H26z" fill="none" stroke="#8a939e" stroke-width="3" stroke-linejoin="round"/><circle cx="11" cy="33" r="5" fill="#2370cd"/><circle cx="33" cy="33" r="5" fill="#2370cd"/></svg><h2>Bilkostnader</h2><p class="muted">Se hva hver lastebil koster per måned og per km.</p></a>
-<a class="card tile" href="/regnskap"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#8a939e" stroke-width="3" stroke-linejoin="round"/><path d="M12 24h5v8h-5zM20 20h5v12h-5zM28 26h5v6h-5z" fill="#2370cd"/></svg><h2>Bilregnskap</h2><p class="muted">En mappe per lastebil. Skriv innkjørt og diesel, og se fortjenesten.</p></a>` : ''}
+<a class="card tile" href="/regnskap"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#8a939e" stroke-width="3" stroke-linejoin="round"/><path d="M12 24h5v8h-5zM20 20h5v12h-5zM28 26h5v6h-5z" fill="#2370cd"/></svg><h2>Bilregnskap</h2><p class="muted">En mappe per lastebil. Skriv innkjørt og drivstoff, og se fortjenesten.</p></a>` : ''}
 </div></main>`); };
 
 const RATES = {
@@ -310,19 +310,19 @@ function ledgerListPage(me, trucks, aar, common, year, error = '') {
     const s = kost.fortjeneste(ledgerRows(t, aar, common, year));
     return `<a class="card tile" href="/regnskap/${t.id}?aar=${aar}"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#2370cd" stroke-width="3" stroke-linejoin="round"/></svg><h2>${esc(t.reg)}</h2>${s.antall ? `<p>${s.rest < 0 ? 'Underskudd' : 'Fortjeneste'}: ${colored(s.rest)}</p><p class="muted">${s.antall === 1 ? '1 måned' : `${s.antall} måneder`} ført i ${aar}</p>` : `<p class="muted">Ingen innkjørte beløp i ${aar}</p>`}</a>`;
   }).join('');
-  return html('Bilregnskap', `${topBar(me)}<main class="page"><h1>Bilregnskap</h1><p class="muted">Åpne mappen til en lastebil for å skrive inn innkjørt og diesel. Bare administrator ser dem.</p>${note('err', error)}${yearNav('/regnskap', aar)}
+  return html('Bilregnskap', `${topBar(me)}<main class="page"><h1>Bilregnskap</h1><p class="muted">Åpne mappen til en lastebil for å skrive inn innkjørt og drivstoff. Bare administrator ser dem.</p>${note('err', error)}${yearNav('/regnskap', aar)}
 ${trucks.length ? `<div class="tiles">${tiles}</div>` : '<p>Ingen lastebiler er lagt inn. <a href="/kostnader">Legg dem til i Bilkostnader.</a></p>'}</main>`);
 }
 
 function ledgerPage(me, t, aar, common, year, { error = '', saved = false, form = null } = {}) {
   const rows = ledgerRows(t, aar, common, year), s = kost.fortjeneste(rows), sum = (l, f) => l.reduce((n, r) => n + f(r), 0), done = rows.filter(r => r.inn !== null && r.ut !== null);
-  const cell = (name, label, value, hint = '') => `<input name="${name}" type="text" inputmode="decimal" maxlength="20" aria-label="${label}" placeholder="${hint}" value="${esc(form ? form.get(name) ?? '' : value === null ? '' : String(value).replace('.', ','))}">`;
+  const cell = (name, label, value) => `<input name="${name}" type="text" inputmode="decimal" maxlength="20" aria-label="${label}" value="${esc(form ? form.get(name) ?? '' : value === null ? '' : String(value).replace('.', ','))}">`;
   const body = rows.map(({ mm, month, inn, ut, d }) => { const name = monthName(month), other = ut === null ? null : ut - (d.kr || 0); return `<tr><td>${name.split(' ')[0]}</td><td>${cell('inn-' + mm, `Innkjørt i ${name.toLowerCase()}, kr`, inn)}</td>
-<td>${d.kr === null ? '–' : d.kilde === 'ført' ? `${kr(d.kr)} (ført)` : cell('diesel-' + mm, `Diesel i ${name.toLowerCase()}, kr`, d.kilde === 'egen' ? d.kr : null, nok(Math.round(t.calc.diesel)))}</td><td>${other === null ? '–' : kr(other)}</td><td>${ut === null ? '–' : kr(ut)}</td><td>${inn === null || ut === null ? '–' : colored(inn - ut)}</td></tr>`; }).join('');
+<td>${d.kr === null ? '–' : d.kilde === 'ført' ? `${kr(d.kr)} (ført)` : cell('diesel-' + mm, `Drivstoff i ${name.toLowerCase()}, kr`, d.kilde === 'egen' ? d.kr : Math.round(d.kr)) + `<small>${d.kilde === 'egen' ? '<strong>Endret</strong>' : 'Beregnet'}</small>`}</td><td>${other === null ? '–' : kr(other)}</td><td>${ut === null ? '–' : kr(ut)}</td><td>${inn === null || ut === null ? '–' : colored(inn - ut)}</td></tr>`; }).join('');
   const total = s.antall ? `<td><strong>${kr(s.inn)}</strong></td><td><strong>${kr(sum(done, r => r.d.kr || 0))}</strong></td><td><strong>${kr(sum(done, r => r.ut - (r.d.kr || 0)))}</strong></td><td><strong>${kr(s.ut)}</strong></td><td>${colored(s.rest)}</td>` : '<td>–</td>'.repeat(5);
   return html(`Bilregnskap ${t.reg}`, `${topBar(me)}<main class="page"><p><a href="/regnskap?aar=${aar}">Alle mappene</a></p><h1>${esc(t.reg)}</h1>${note('err', error)}${note('ok', saved ? 'Lagret og regnet ut.' : '')}${yearNav('/regnskap/' + t.id, aar)}
-<section class="card smal"><h2>Innkjørt, utgifter og fortjeneste ${aar}</h2><p class="muted">Skriv beløp uten mva. Diesel regnes ut hvis feltet står tomt. Skriv beløpet når du vet hva den kostet.</p>
-<form method="post" action="/regnskap/${t.id}" autocomplete="off"><input type="hidden" name="aar" value="${aar}"><div class="wrap"><table><thead><tr><th>Måned</th><th>Innkjørt, kr</th><th>Diesel, kr</th><th>Andre utgifter</th><th>Sum utgifter</th><th>Fortjeneste</th></tr></thead><tbody>${body}<tr><td><strong>Sum så langt</strong></td>${total}</tr></tbody></table></div><button class="go">Lagre og regn ut</button></form>
+<section class="card smal"><h2>Innkjørt, utgifter og fortjeneste ${aar}</h2><p class="muted">Skriv beløp uten mva. Drivstoff er fylt ut med det beregnede beløpet. Skriv over det for å endre en måned. Tømmer du feltet, kommer det beregnede beløpet tilbake.</p>
+<form method="post" action="/regnskap/${t.id}" autocomplete="off"><input type="hidden" name="aar" value="${aar}"><div class="wrap"><table><thead><tr><th>Måned</th><th>Innkjørt, kr</th><th>Drivstoff, kr</th><th>Andre utgifter</th><th>Sum utgifter</th><th>Fortjeneste</th></tr></thead><tbody>${body}<tr><td><strong>Sum så langt</strong></td>${total}</tr></tbody></table></div><button class="go">Lagre og regn ut</button></form>
 ${s.antall ? `<p class="${s.rest < 0 ? 'err' : 'ok'}">${s.rest < 0 ? 'Underskudd' : 'Fortjeneste'} så langt i ${aar}: ${kr(Math.abs(s.rest))}. Summen tar bare med måneder der innkjørt er fylt ut.</p>` : ''}
 <p class="hint">Andre utgifter er leasing, tralle, forsikring, bom, dekk, service, lønn og diett. De endrer du i <a href="/kostnader/${t.id}">Bilkostnader</a>.</p></section></main>`);
 }
@@ -503,8 +503,10 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     if (!post) return send(res, 200, ledgerPage(me, t, aar, common, year, { saved: query.get('lagret') === '1' }));
     const f = await readForm(req), chosen = pickYear(f.get('aar'));
     if (!chosen) return list(400, 'Velg et gyldig år.');
-    const changes = MONTHS.flatMap(mm => [['inn', 'truck_income', 'Innkjørt'], ['diesel', 'truck_diesel', 'Diesel']].filter(([k]) => f.has(`${k}-${mm}`)).map(([k, table, label]) => {
-      const text = f.get(`${k}-${mm}`).trim(); return { table, label, month: `${chosen}-${mm}`, amount: text ? kost.lesTall(text) : undefined };
+    const changes = MONTHS.flatMap(mm => [['inn', 'truck_income', 'Innkjørt'], ['diesel', 'truck_diesel', 'Drivstoff']].filter(([k]) => f.has(`${k}-${mm}`)).map(([k, table, label]) => {
+      const text = f.get(`${k}-${mm}`).trim(); const amount = text ? kost.lesTall(text) : undefined;
+      // Et urørt felt har det beregnede beløpet. Det lagres ikke, så det følger med når dieselprisen endres.
+      return { table, label, month: `${chosen}-${mm}`, amount: k === 'diesel' && amount === Math.round(t.calc.diesel) ? undefined : amount };
     }));
     const wrong = changes.find(c => c.amount === null);
     if (wrong) return send(res, 400, ledgerPage(me, t, chosen, common, year, { error: `${wrong.label} i ${monthName(wrong.month).toLowerCase()} må være et tall fra 0 og oppover, for eksempel 210 500.`, form: f }));
