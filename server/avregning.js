@@ -1,6 +1,7 @@
 'use strict';
 // Leser avregninger (PDF med tekst) fra oppdragsgiveren: hva hver bil har kjørt inn, kontrollert mot turene og totalen.
 const zlib = require('node:zlib');
+const { Worker, parentPort, workerData } = require('node:worker_threads');
 
 const feil = tekst => Object.assign(new Error(tekst), { visible: true });
 const BELOP = /^\d{1,3}(\.\d{3})*,\d\d-?$/;
@@ -56,4 +57,17 @@ function del(belop, n) {
   return Array.from({ length: n }, (_, i) => (i === n - 1 ? o - hver * (n - 1) : hver) / 100);
 }
 
-module.exports = { lesAvregning, tekster, del };
+// Filene kan komme fra hvem som helst på e-post. De leses derfor i en egen tråd med tids- og minnegrense, så en ødelagt fil ikke stopper portalen.
+function lesTrygt(pdf, grense = 10_000) {
+  return new Promise((resolve, reject) => {
+    const w = new Worker(__filename, { workerData: { lesPdf: pdf }, resourceLimits: { maxOldGenerationSizeMb: 256 } });
+    const slutt = (f, x) => { clearTimeout(tid); f(x); w.terminate(); }, tid = setTimeout(() => slutt(reject, feil('Filen tok for lang tid å lese.')), grense);
+    w.once('message', m => m.feil ? slutt(reject, feil(m.feil)) : slutt(resolve, m.svar));
+    w.once('error', () => slutt(reject, feil('Filen kan ikke leses.')));
+  });
+}
+if (workerData?.lesPdf) {
+  try { parentPort.postMessage({ svar: lesAvregning(Buffer.from(workerData.lesPdf)) }); } catch (e) { parentPort.postMessage({ feil: e.visible ? e.message : 'Filen kan ikke leses.' }); }
+}
+
+module.exports = { lesAvregning, lesTrygt, tekster, del };

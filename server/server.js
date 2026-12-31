@@ -11,7 +11,8 @@ const { createTolls } = require('./bom.js');
 const { FILTYPER } = require('./timelister.js');
 const { DDDTYPER } = require('./dddmapper.js');
 const kost = require('./kostnad.js');
-const { lesAvregning, del } = require('./avregning.js');
+const { lesTrygt, del } = require('./avregning.js');
+const { createMail } = require('./epost.js');
 require('../kilde/js/ddd.js'); require('../kilde/js/mapper.js'); // samme leser som i nettleseren
 const { DDD, Mapper } = globalThis;
 
@@ -318,7 +319,18 @@ ${trucks.length ? `<div class="tiles">${tiles}</div>` : '<p>Ingen lastebiler er 
 
 const ORE = new Intl.NumberFormat('nb-NO', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), krOre = n => `${Number.isInteger(n) ? nok(n) : ORE.format(n)} kr`;
 const regKey = s => s.replace(/[^\p{L}\p{N}]/gu, '').toUpperCase();
-function settlementPage(me, waiting, done, trucks, { error = '', ok = '' } = {}) {
+// Boksen for automatisk henting: ikke koblet til, venter på godkjenning hos Microsoft, eller koblet til.
+function mailBox({ box, code, failed }) {
+  const act = (what, label, cls = '') => `<form method="post" action="/regnskap/avregning/epost/${what}"><button${cls}>${label}</button></form>`;
+  const when = n => new Intl.DateTimeFormat('nb-NO', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Oslo' }).format(n);
+  const body = code ? `<ol><li>Åpne <a href="${esc(code.url)}" target="_blank" rel="noopener noreferrer">${esc(code.url)}</a>.</li><li>Skriv koden <code>${esc(code.tekst)}</code> og logg inn med adressen som mottar avregningene.</li><li>Kontroller at tilgangen bare gjelder å lese e-post, og godta.</li></ol>${act('godkjent', 'Jeg har godkjent', ' class="go"')}<div class="drop">${act('avbryt', 'Avbryt')}</div>`
+    : box?.refresh ? `<p class="muted">Koblet til. Portalen ser etter nye avregninger i mappen «Avregning» hvert kvarter. Du godkjenner beløpene som før.</p><p class="hint">Sist sjekket: ${box.checked ? esc(when(box.checked)) : 'ikke ennå'}</p><div class="open">${act('hent', 'Hent nå')}${act('fra', 'Koble fra')}</div>`
+    : `<p class="muted">Portalen kan hente nye avregninger fra mappen «Avregning» i e-posten. Den får bare lese, og du gir tilgangen selv hos Microsoft.</p><details${box?.client ? '' : ' open'}><summary>Program og katalog hos Microsoft</summary><form method="post" action="/regnskap/avregning/epost/koble" autocomplete="off" id="koble"><label for="client">Program-ID (klient)</label><input id="client" name="client" required maxlength="36" value="${esc(box?.client || '')}"><label for="tenant">Katalog-ID (leietaker)</label><input id="tenant" name="tenant" required maxlength="36" value="${esc(box?.tenant || '')}"></form></details><button class="go" form="koble">Koble til e-posten</button>`;
+  return `<section class="card"><h2>Automatisk henting</h2>${note('err', box?.error)}${body}
+${failed.length ? `<h2 class="drop">Kunne ikke leses</h2><ul>${failed.map(x => `<li>${esc(x.error)}</li>`).join('')}</ul><div class="drop">${act('skjul', 'Skjul listen')}</div>` : ''}</section>`;
+}
+
+function settlementPage(me, waiting, done, trucks, mail, { error = '', ok = '' } = {}) {
   const act = (s, what, label, cls = '') => `<form method="post" action="/regnskap/avregning/${s.id}/${what}"><button${cls} aria-label="${label} avregning ${esc(s.nr)}">${label}</button></form>`;
   const pending = waiting.map(s => {
     const rows = s.lines.filter(l => l.reg).map(l => { const t = trucks.find(x => regKey(x.reg) === l.reg), before = t?.income[s.month] || 0;
@@ -332,7 +344,7 @@ ${rest ? `<label for="uten-${s.id}">${krOre(rest.amount)} står uten bil. Hvor s
   const rows = done.map(s => `<tr><td><a href="/regnskap/avregning/${s.id}/fil">${esc(s.nr)}</a></td><td>${esc(monthName(s.month))}</td><td>${krOre(s.total)}</td><td>${s.posts.map(p => `${esc(p.reg)}: ${krOre(p.amount)}`).join('<br>') || 'Ingen'}${s.left ? `<br><span class="off">Ikke lagt inn: ${krOre(s.left)}</span>` : ''}</td><td>${act(s, 'angre', 'Angre')}</td></tr>`).join('');
   return html('Avregninger', `${topBar(me)}<main class="page"><p><a href="/regnskap">Alle mappene</a></p><h1>Avregninger</h1>${note('err', error)}${note('ok', ok)}
 <section class="card"><h2>Legg inn avregninger</h2><p class="muted">Velg én eller flere PDF-er. Du ser beløpene per bil og godkjenner før noe legges inn. Samme avregning kan ikke legges inn to ganger.</p><input type="file" id="filer" accept=".pdf" multiple hidden aria-label="Avregninger"><button class="go" id="lastopp" disabled>Velg PDF-er</button><p id="status" class="hint" role="status"></p></section>
-${pending}${rows ? `<h2>Lagt inn</h2><div class="wrap"><table><thead><tr><th>Nr.</th><th>Måned</th><th>Total</th><th>Fordelt på</th><th>Endre</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}</main><script src="/avregningopp.js"></script>`);
+${pending}${mailBox(mail)}${rows ? `<h2>Lagt inn</h2><div class="wrap"><table><thead><tr><th>Nr.</th><th>Måned</th><th>Total</th><th>Fordelt på</th><th>Endre</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}</main><script src="/avregningopp.js"></script>`);
 }
 
 function ledgerPage(me, t, aar, common, year, { error = '', saved = false, form = null } = {}) {
@@ -379,6 +391,8 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     CREATE TABLE IF NOT EXISTS settlements (id INTEGER PRIMARY KEY, nr TEXT NOT NULL UNIQUE, month TEXT NOT NULL, total REAL NOT NULL, name TEXT NOT NULL, approved INTEGER NOT NULL DEFAULT 0, data BLOB NOT NULL);
     CREATE TABLE IF NOT EXISTS settlement_lines (settlement_id INTEGER NOT NULL REFERENCES settlements(id) ON DELETE CASCADE, reg TEXT NOT NULL, amount REAL NOT NULL, PRIMARY KEY (settlement_id, reg));
     CREATE TABLE IF NOT EXISTS settlement_posts (settlement_id INTEGER NOT NULL REFERENCES settlements(id) ON DELETE CASCADE, truck_id INTEGER NOT NULL REFERENCES trucks(id) ON DELETE CASCADE, amount REAL NOT NULL, added REAL NOT NULL DEFAULT 0, PRIMARY KEY (settlement_id, truck_id));
+    CREATE TABLE IF NOT EXISTS mailbox (id INTEGER PRIMARY KEY CHECK (id = 1), client TEXT, tenant TEXT, refresh TEXT, since INTEGER, checked INTEGER, error TEXT);
+    CREATE TABLE IF NOT EXISTS mail_seen (id TEXT PRIMARY KEY, seen INTEGER NOT NULL, error TEXT NOT NULL DEFAULT '');
     CREATE TABLE IF NOT EXISTS devices (id INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, created INTEGER NOT NULL, used INTEGER);`);
   const get = (sql, ...a) => db.prepare(sql).get(...a);
   const all = (sql, ...a) => db.prepare(sql).all(...a);
@@ -525,18 +539,42 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     const next = Math.round(((get('SELECT amount FROM truck_income WHERE truck_id = ? AND month = ?', id, month)?.amount || 0) + amount) * 100) / 100;
     saveAmount('truck_income', id, month, next > 0 ? next : undefined);
   }
-  async function saveSettlement(req, res) {
-    const data = await readBody(req, MAX_FILE), name = header(req, 'x-navn'), json = (status, d) => sendJson(res, status, d);
-    if (!/^[^\x00-\x1f\\/]{1,196}\.pdf$/i.test(name)) return json(400, { feil: 'Filen må være en PDF.' });
+  // Legger en avregning til godkjenning, enten den er lastet opp eller hentet fra e-posten.
+  async function storeSettlement(data, name) {
+    const stop = (status, message) => { throw Object.assign(new Error(message), { status, fil: true }); };
+    if (!/^[^\x00-\x1f\\/]{1,196}\.pdf$/i.test(name)) stop(400, 'Filen må være en PDF.');
     let a;
-    try { a = lesAvregning(data); } catch (e) { if (!e.visible) throw e; return json(400, { feil: e.message }); }
-    if (get('SELECT 1 AS x FROM settlements WHERE nr = ?', a.nr)) return json(409, { feil: `Avregning ${a.nr} ligger her fra før.` });
-    if (get('SELECT COALESCE(SUM(LENGTH(data)), 0) AS n FROM settlements').n + data.length > MAX_FILES_TOTAL) return json(413, { feil: 'Det er ikke plass til flere filer.' });
+    try { a = await lesTrygt(data); } catch (e) { if (!e.visible) throw e; stop(400, e.message); }
+    if (get('SELECT 1 AS x FROM settlements WHERE nr = ?', a.nr)) stop(409, `Avregning ${a.nr} ligger her fra før.`);
+    if (get('SELECT COALESCE(SUM(LENGTH(data)), 0) AS n FROM settlements').n + data.length > MAX_FILES_TOTAL) stop(413, 'Det er ikke plass til flere filer.');
     together(() => {
       const id = run('INSERT INTO settlements (nr, month, total, name, data) VALUES (?, ?, ?, ?, ?)', a.nr, a.maned, a.total, name, data).lastInsertRowid;
       for (const l of [...a.biler, ...(a.uten ? [{ reg: '', belop: a.uten }] : [])]) run('INSERT INTO settlement_lines (settlement_id, reg, amount) VALUES (?, ?, ?)', id, l.reg, l.belop);
     });
-    json(200, { ok: true, nr: a.nr });
+    return a.nr;
+  }
+  async function saveSettlement(req, res) {
+    const data = await readBody(req, MAX_FILE);
+    try { sendJson(res, 200, { ok: true, nr: await storeSettlement(data, header(req, 'x-navn')) }); } catch (e) { if (!e.fil) throw e; sendJson(res, e.status, { feil: e.message }); }
+  }
+  const box = () => get('SELECT * FROM mailbox WHERE id = 1');
+  const mail = createMail({ fetchImpl, now, maks: MAX_FILE, lagre: storeSettlement, store: {
+    les: box,
+    skriv: o => { run('INSERT INTO mailbox (id) VALUES (1) ON CONFLICT (id) DO NOTHING'); for (const k of ['client', 'tenant', 'refresh', 'since', 'checked', 'error']) if (k in o) run(`UPDATE mailbox SET ${k} = ? WHERE id = 1`, o[k]); },
+    nyNokkel: (next, old) => run('UPDATE mailbox SET refresh = ? WHERE refresh = ?', next, old), // er det koblet fra imens, blir det slik
+    sett: id => !!get('SELECT 1 AS x FROM mail_seen WHERE id = ?', id),
+    husk: (id, error) => run('INSERT INTO mail_seen (id, seen, error) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING', id, now(), error) } });
+  // Knappene for automatisk henting. Gir meldingen som vises på siden.
+  async function mailAction(what, f) {
+    const fetched = r => r.error ? { error: r.error } : { ok: r.nye ? `${r.nye} ${r.nye === 1 ? 'ny avregning' : 'nye avregninger'} er hentet og venter på godkjenning.` : 'Ingen nye avregninger i e-posten.' };
+    try {
+      if (what === 'koble') { await mail.koble((f.get('client') || '').trim(), (f.get('tenant') || '').trim()); return {}; }
+      if (what === 'godkjent') { await mail.godkjent(); const r = fetched(await mail.sjekk()); return r.ok ? { ok: 'E-posten er koblet til. ' + r.ok } : r; }
+    } catch (e) { if (!e.visible) throw e; return { error: e.message }; }
+    if (what === 'hent') return fetched(await mail.sjekk());
+    if (what === 'avbryt') { mail.avbryt(); return {}; }
+    if (what === 'fra') { run('UPDATE mailbox SET refresh = NULL, error = NULL'); return { ok: 'E-posten er koblet fra. Tilgangen kan også fjernes hos Microsoft.' }; }
+    run("UPDATE mail_seen SET error = ''"); return {};
   }
   async function settlements(req, res, me, url, post) {
     if (post && url === '/regnskap/avregning/fil') return saveSettlement(req, res);
@@ -546,9 +584,11 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     const show = (status, msg) => {
       const list = all(`${COLS} ORDER BY month DESC, nr DESC`).map(s => { const posts = all('SELECT t.reg, p.amount FROM settlement_posts p JOIN trucks t ON t.id = p.truck_id WHERE p.settlement_id = ? ORDER BY t.reg', s.id);
         return { ...s, lines: lines(s.id), posts, left: Math.round((s.total - posts.reduce((n, p) => n + p.amount, 0)) * 100) / 100 }; });
-      send(res, status, settlementPage(me, list.filter(s => !s.approved), list.filter(s => s.approved), all('SELECT * FROM trucks ORDER BY reg').map(withMonths), msg));
+      send(res, status, settlementPage(me, list.filter(s => !s.approved), list.filter(s => s.approved), all('SELECT * FROM trucks ORDER BY reg').map(withMonths), { box: box(), code: mail.kode(), failed: all("SELECT error FROM mail_seen WHERE error <> '' ORDER BY seen DESC") }, msg));
     };
     if (url === '/regnskap/avregning' && !post) return show(200);
+    const mailWhat = post && url.match(/^\/regnskap\/avregning\/epost\/(koble|godkjent|avbryt|hent|fra|skjul)$/)?.[1];
+    if (mailWhat) { const msg = await mailAction(mailWhat, await readForm(req)); return show(msg.error ? 400 : 200, msg); }
     const [, id, what] = url.match(/^\/regnskap\/avregning\/(\d{1,15})\/(fil|godkjenn|angre|fjern)$/) || [], s = id && get(`${COLS} WHERE id = ?`, Number(id));
     if (!s || post === (what === 'fil')) return show(404, { error: 'Fant ikke avregningen.' });
     if (what === 'fil') return download(res, { name: s.name, data: get('SELECT data FROM settlements WHERE id = ?', s.id).data });
@@ -885,6 +925,7 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
   }));
   server.on('close', () => db.close());
   server.setupCode = setupCode;
+  server.checkMail = () => box()?.refresh ? mail.sjekk() : null;
   return server;
 }
 
@@ -902,6 +943,7 @@ if (require.main === module) {
     startRates: { dogn: process.env.PRIS_DOGN, km: process.env.PRIS_KM, farlig: process.env.PRIS_FARLIG,
       vmin: process.env.VAREBIL_MIN, vtimer: process.env.VAREBIL_TIMER, vtime: process.env.VAREBIL_TIME, vkm: process.env.VAREBIL_KM }
   }).then(server => {
+    setInterval(() => server.checkMail(), 15 * MINUTE).unref();
     server.listen(port, () => {
       console.log('Portalen kjører på port ' + port);
       if (server.setupCode) console.log('Engangskode for første innlogging: ' + server.setupCode);

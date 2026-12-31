@@ -8,7 +8,7 @@ const { regnPris, regnVarebil, regnBom, sokBom } = require('./pris.js');
 const { sorterFiler } = require('./timelister.js');
 const { oppsummer } = require('./dddmapper.js');
 const { lesTall, lesReg, regnKalkyle, regnManed, fasteBelop, utgift, dieselI, fortjeneste } = require('./kostnad.js');
-const { lesAvregning, del } = require('./avregning.js');
+const { lesAvregning, lesTrygt, del } = require('./avregning.js');
 require('../kilde/js/demo.js');
 const { Demo } = globalThis;
 
@@ -27,7 +27,9 @@ const bomdata = [
   bomobjekt(5, 'Kaien', 99, { Bomstasjonstype: 'Ferjeinnkrevingspunkt' }), bomobjekt(6, 'Uten pris'), bomobjekt(7, 'Null', 0), { id: 8 }
 ];
 const rutesvar = (km, tid, pris, navn) => [{ Name: 'E39', DistanseNice: km, TidNice: tid, Kostnad: pris * 2, Rabattert: pris, AvgiftsPunkter: [{ Navn: navn, Avgifter: [{ Feetype: 'bompenger', Pris: pris * 2, PrisRabbattert: pris }] }] }];
+let falskPost = null; // etterligner Microsoft i testen av e-posthenting
 async function falskApi(url, o) {
+  if (/^https:\/\/(login\.microsoftonline|graph\.microsoft)\.com\//.test(url)) return falskPost(url, o);
   apiKall.push({ url, ...o });
   const svar = data => new Response(JSON.stringify(data), { status: apiStatus });
   if (apiStatus !== 200) return svar({});
@@ -598,6 +600,53 @@ test('avregning: godkjennes før beløpene legges på bilene, og kan angres', as
   for (const u of [base, `${base}/${id}/fil`]) assert.equal((await hent(u, bruker)).status, 403); assert.equal((await last(fil, 'a.pdf', bruker)).status, 403); assert.equal((await send(`${base}/${id}/godkjenn`, {}, bruker)).status, 403);
   assert.equal((await call('GET', base)).to, '/logg-inn'); assert.equal((await hent(`${base}/999/fil`)).status, 404); assert.equal((await hent(`${base}/${id}/angre`)).status, 404);
   await send(`${base}/${id}/fjern`); for (const x of [a, b]) await send(`/kostnader/${x}/slett`);
+});
+
+test('avregning: hentes fra e-posten med bare lesetilgang, og én gang', async () => {
+  const admin = (await login(ADMIN, PW)).cookie, bruker = await activeUser(admin, 'Epost', 'epost@eksempel.no', 'epost-sitt-passord'), base = '/regnskap/avregning';
+  const side = async () => (await call('GET', base, { cookie: admin })).text, gjor = (what, form = {}, cookie = admin) => call('POST', `${base}/epost/${what}`, { cookie, form });
+  const client = '11111111-2222-3333-4444-555555555555', tenant = '66666666-7777-8888-9999-000000000000';
+  const ms = { kall: [], token: 'vent', refresh: 'r1', graf: 200, mapper: [{ id: 'M/1=' }], post: { a: [['Avr 601.pdf', lagAvregning({ nr: '601', turer: [['EF33333', 500]] })], ['logo.png', Buffer.from('x')]], b: [['skann.pdf', Buffer.from('%PDF-1.4')]] } };
+  falskPost = async (url, o = {}) => {
+    const u = decodeURIComponent(url), json = (d, status = 200) => new Response(JSON.stringify(d), { status }), f = o.body && Object.fromEntries(o.body);
+    ms.kall.push({ u, f, auth: o.headers?.Authorization });
+    if (u.endsWith('/devicecode')) return f.client_id === client ? json({ device_code: 'hemmelig-kode', user_code: 'ABC123', verification_uri: 'https://microsoft.com/devicelogin', expires_in: 900 }) : json({}, 400);
+    if (u.endsWith('/token')) {
+      if (ms.token !== 'ok') return json({ error: { vent: 'authorization_pending', nei: 'authorization_declined', ut: 'invalid_grant' }[ms.token] }, 400);
+      if (f.grant_type === 'refresh_token') assert.equal(f.refresh_token, ms.refresh, 'bruker alltid den nyeste nøkkelen');
+      ms.refresh += 'x'; return json({ access_token: 'a1', refresh_token: ms.refresh });
+    }
+    assert.equal(o.method ?? 'GET', 'GET', 'e-posten blir bare lest'); assert.equal(o.headers.Authorization, 'Bearer a1');
+    if (ms.graf !== 200) return json({}, ms.graf);
+    if (u.includes('/mailFolders?')) return json({ value: ms.mapper });
+    if (u.includes('/messages?')) return json({ value: Object.keys(ms.post).slice(0, 1).map(id => ({ id })), '@odata.nextLink': 'https://graph.microsoft.com/v1.0/side2' });
+    if (u.endsWith('/side2')) return json({ value: Object.keys(ms.post).slice(1).map(id => ({ id })), '@odata.nextLink': 'https://ond.no/side3' });
+    const [, id, nr] = u.match(/messages\/(\w+)\/attachments(?:\/(\d+)\/\$value)?/);
+    return nr ? new Response(ms.post[id][nr][1]) : json({ value: ms.post[id].map(([name, d], i) => ({ id: String(i), name, size: d.length })) });
+  };
+  assert.match(await side(), /Koble til e-posten/); assert.equal(server.checkMail(), null, 'ingenting hentes før tilgangen er gitt'); assert.equal((await gjor('hent')).status, 400);
+  for (const [c, t] of [['x', tenant], [client, '../ond'], [tenant, tenant]]) assert.equal((await gjor('koble', { client: c, tenant: t })).status, 400);
+  let r = await gjor('koble', { client, tenant }); assert.match(r.text, /<code>ABC123<\/code>/); assert.match(r.text, /href="https:\/\/microsoft\.com\/devicelogin"/); assert.ok(!r.text.includes('hemmelig-kode'));
+  assert.equal(ms.kall.at(-1).f.scope, 'offline_access https://graph.microsoft.com/Mail.Read');
+  r = await gjor('godkjent'); assert.equal(r.status, 400); assert.match(r.text, /ikke fått godkjenningen ennå/); assert.match(r.text, /ABC123/);
+  ms.token = 'nei'; assert.match((await gjor('godkjent')).text, /avslått/); assert.match((await gjor('godkjent')).text, /utløpt/);
+  ms.token = 'ok'; await gjor('koble', { client, tenant }); r = await gjor('godkjent'); assert.equal(r.status, 200); assert.match(r.text, /koblet til\. 1 ny avregning er hentet/); assert.match(r.text, /Avregning 601/); assert.match(r.text, /<li>skann\.pdf: Filen er et skannet bilde/);
+  assert.ok(ms.kall.some(k => k.u.includes("displayName eq 'Avregning'"))); assert.ok(!ms.kall.some(k => k.u.includes('ond.no')), 'følger ikke lenker ut av Microsoft'); assert.ok(!(await side()).includes(ms.refresh));
+  // Samme e-post hentes ikke igjen, og en avregning som ligger der fra før, gir ingen feil.
+  const lest = () => ms.kall.filter(k => k.u.includes('/$value')).length, n = lest(); ms.post.c = [['kopi.pdf', ms.post.a[0][1]]];
+  r = await gjor('hent'); assert.match(r.text, /Ingen nye avregninger/); assert.doesNotMatch(r.text, /kopi\.pdf/); assert.equal(lest(), n + 1); assert.doesNotMatch((await gjor('skjul')).text, /skann\.pdf/);
+  await stop(); await start(); ms.post.d = [['Avr 602.pdf', lagAvregning({ nr: '602', turer: [['EF33333', 5]] })]]; assert.deepEqual(await Promise.all([server.checkMail(), server.checkMail()]), [{ nye: 1 }, { nye: 1 }]); assert.match(await side(), /Avregning 602/);
+  ms.graf = 503; assert.deepEqual(await server.checkMail(), { error: 'Fikk ikke lest e-posten (feil 503).' }); assert.match(await side(), /feil 503/); ms.graf = 200; ms.mapper = []; assert.match((await gjor('hent')).text, /Fant ikke mappen/); ms.mapper = [{ id: 'M' }]; await gjor('hent'); assert.doesNotMatch(await side(), /Fant ikke mappen/);
+  ms.token = 'ut'; assert.match((await gjor('hent')).text, /utløpt eller trukket tilbake/); assert.match(await side(), /Koble til e-posten/); assert.equal(server.checkMail(), null);
+  ms.token = 'ok'; await gjor('koble', { client, tenant }); assert.match((await gjor('avbryt')).text, /Koble til e-posten/); await gjor('koble', { client, tenant }); await gjor('godkjent'); assert.match((await gjor('fra')).text, /koblet fra/); assert.equal(server.checkMail(), null);
+  for (const w of ['koble', 'godkjent', 'hent', 'fra']) assert.equal((await gjor(w, {}, bruker)).status, 403);
+  for (const [, id] of [...(await side()).matchAll(/avregning\/(\d+)\/fjern/g)]) await call('POST', `${base}/${id}/fjern`, { cookie: admin, form: {} });
+  falskPost = null;
+});
+
+test('avregning: en fil som tar for lang tid, stopper ikke portalen', async () => {
+  await assert.rejects(lesTrygt(lagAvregning({ turer: [['EF33333', 5]] }), 0), /for lang tid/);
+  await assert.rejects(lesTrygt(Buffer.from('hei')), /ikke en PDF/); assert.equal((await lesTrygt(lagAvregning({ turer: [['EF33333', 5]] }))).total, 5);
 });
 
 test('opplastingen forteller hvor filene havnet', () => {
