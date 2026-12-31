@@ -7,7 +7,7 @@ const { createApp } = require('./server.js');
 const { regnPris, regnVarebil, regnBom, sokBom } = require('./pris.js');
 const { sorterFiler } = require('./timelister.js');
 const { oppsummer } = require('./dddmapper.js');
-const { lesTall, lesReg, regnKalkyle, regnManed, fasteBelop, utgift, fortjeneste } = require('./kostnad.js');
+const { lesTall, lesReg, regnKalkyle, regnManed, fasteBelop, utgift, dieselI, fortjeneste } = require('./kostnad.js');
 require('../kilde/js/demo.js');
 const { Demo } = globalThis;
 
@@ -99,7 +99,7 @@ test('starter ikke uten eierens e-postadresse', async () => {
 });
 
 test('uten innlogging vises ikke programmet', async () => {
-  for (const url of ['/', '/ddd', '/ddd/mapper', '/ddd/fil/1', '/ddd/sjekk/1', '/dddmapper.js', '/prising', '/prising/varebil', '/prising/bommer', '/pris.js', '/timelister', '/timelister.js', '/timelister/fil/1', '/kostnader', '/kostnader/1', '/konto', '/brukere', '/index.html', '/program.html', '/server.js', '/brukere.db', '/../server.js']) {
+  for (const url of ['/', '/ddd', '/ddd/mapper', '/ddd/fil/1', '/ddd/sjekk/1', '/dddmapper.js', '/prising', '/prising/varebil', '/prising/bommer', '/pris.js', '/timelister', '/timelister.js', '/timelister/fil/1', '/kostnader', '/kostnader/1', '/regnskap', '/regnskap/1', '/konto', '/brukere', '/index.html', '/program.html', '/server.js', '/brukere.db', '/../server.js']) {
     const r = await call('GET', url);
     assert.equal(r.status, 303, url); assert.equal(r.to, '/logg-inn'); assert.equal(r.text, '');
   }
@@ -504,6 +504,32 @@ test('bilkostnader: bare administrator fører, og tallene lagres', async () => {
   assert.equal((await send(url + '/slett-maned', { maned: '2027-01' })).status, 200); assert.equal((await send(url + '/slett-maned', { maned: '2027-01' })).status, 404);
   assert.equal((await hent(url + '/slett')).status, 404); assert.equal((await send(url + '/slett', {})).to, '/kostnader');
   assert.equal((await hent(url)).status, 404); assert.ok(!(await hent('/kostnader')).text.includes('55555'));
+});
+
+test('bilregnskap: en mappe per bil med innkjørt og diesel', async () => {
+  const bil = { data: { km: 1000, forbruk: 3, dieselpris: 20, leasing: 9000 }, months: [], diesel: { '2027-01': 5000 } };
+  assert.equal(utgift(bil, '2027-01', 0, 0).kr, 14000); assert.equal(utgift(bil, '2027-02', 0, 0).kr, 15000);
+  assert.deepEqual([dieselI(bil, '2027-01'), dieselI(bil, '2027-02'), dieselI({ data: {}, months: [] }, '2027-02')], [{ kr: 5000, kilde: 'egen' }, { kr: 6000, kilde: 'beregnet' }, { kr: null, kilde: '' }]);
+  const admin = (await login(ADMIN, PW)).cookie, bruker = await activeUser(admin, 'Regn', 'regn@eksempel.no', 'regn-sitt-passord');
+  const hent = async (url, cookie = admin) => { const r = await call('GET', url, { cookie }); return { status: r.status, text: r.text.replace(/[\u00a0\u202f]/g, ' ') }; }, send = (url, form, cookie = admin) => call('POST', url, { cookie, form });
+  assert.match((await hent('/')).text, /href="\/regnskap"/); assert.doesNotMatch((await hent('/', bruker)).text, /regnskap/i);
+  const id = (await send('/kostnader/ny', { reg: 'CD 66666' })).to.split('/').pop(), url = '/regnskap/' + id;
+  assert.match((await hent(url)).text, /<td>Januar<\/td>/, 'virker uten tall på bilen');
+  await send('/kostnader/' + id, { leasing: '25000', km: '8000', forbruk: '3', dieselpris: '20', sjafor: '60000' }); // 133 000 kr, av det 48 000 kr diesel
+  let r = await send(url, { aar: '2027', 'inn-01': '200 000', 'diesel-01': '50000', 'inn-02': '100000', 'diesel-02': '' }); assert.equal(r.status, 303); assert.equal(r.to, `${url}?aar=2027&lagret=1`);
+  let s = (await hent(`${url}?aar=2027&lagret=1`)).text; assert.match(s, /Lagret og regnet ut/); assert.match(s, /name="diesel-01"[^>]*value="50000"/); assert.match(s, /name="diesel-02"[^>]*placeholder="48 000" value=""/);
+  assert.match(s, /<td>85 000 kr<\/td><td>135 000 kr<\/td><td><strong>65 000 kr/); assert.match(s, /<td>133 000 kr<\/td><td><strong class="off">−33 000 kr/);
+  assert.match(s, /<strong>300 000 kr<\/strong><\/td><td><strong>98 000 kr<\/strong><\/td><td><strong>170 000 kr<\/strong><\/td><td><strong>268 000 kr<\/strong><\/td><td><strong>32 000 kr/); assert.match(s, /Fortjeneste så langt i 2027: 32 000 kr/);
+  assert.match((await hent('/regnskap?aar=2027')).text, /CD 66666<\/h2><p>Fortjeneste: <strong>32 000 kr<\/strong><\/p><p class="muted">2 måneder ført i 2027/); assert.match((await hent('/regnskap?aar=2028')).text, /Ingen innkjørte beløp i 2028/);
+  assert.match((await hent('/kostnader?maned=2027-01')).text, /135 000 kr \(beregnet\)<\/td><td><strong>65 000 kr/, 'samme tall i Bilkostnader');
+  r = await send(url, { aar: '2027', 'inn-01': '1', 'diesel-03': '"><i>x' }); assert.equal(r.status, 400); assert.match(r.text, /Diesel i mars 2027 må være et tall/); assert.ok(!r.text.includes('<i>x')); assert.match((await hent(url + '?aar=2027')).text, /name="inn-01"[^>]*value="200000"/, 'ingenting lagres ved feil');
+  assert.equal((await send(url, { aar: 'x' })).status, 400); assert.equal((await hent('/regnskap/999999')).status, 404);
+  for (const u of ['/regnskap', url]) assert.equal((await hent(u, bruker)).status, 403); assert.equal((await send(url, { aar: '2027', 'inn-01': '1' }, bruker)).status, 403);
+  // En ført måned bruker det som er ført, og diesel kan da ikke skrives over her.
+  await send(`/kostnader/${id}/maned`, { maned: '2027-03', km: '7000', diesel: '41000', verksted: '0', bom: '0' }); s = (await hent(url + '?aar=2027')).text; assert.match(s, /41 000 kr \(ført\)/); assert.doesNotMatch(s, /name="diesel-03"/);
+  await send(url, { aar: '2027', 'diesel-01': '' }); assert.match((await hent(url + '?aar=2027')).text, /<strong>67 000 kr/, 'tomt felt gir beregnet diesel');
+  await stop(); await start(); assert.match((await hent(url + '?aar=2027')).text, /name="inn-01"[^>]*value="200000"/);
+  await send(`/kostnader/${id}/slett`, {}); assert.equal((await hent(url)).status, 404);
 });
 
 test('opplastingen forteller hvor filene havnet', () => {

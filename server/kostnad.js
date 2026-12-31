@@ -50,8 +50,16 @@ function utgift(bil, maned, felles, kmIAret) {
   const fort = bil.months.find(m => m.month === maned);
   if (fort) return { kr: regnManed(fort).sum, kilde: 'ført' };
   const c = regnKalkyle(bil.data);
-  if (c.sumPerKm > 0) return { kr: c.sum, kilde: 'beregnet' };
+  if (c.sumPerKm > 0) return { kr: c.sum - c.diesel + (bil.diesel?.[maned] ?? c.diesel), kilde: 'beregnet' };
   return felles && kmIAret ? { kr: felles * kmIAret / 12, kilde: 'felles kostnad' } : { kr: null, kilde: '' };
+}
+
+// Diesel i en måned: ført måned, beløpet du selv har skrevet, eller beregningen.
+function dieselI(bil, maned) {
+  const fort = bil.months.find(m => m.month === maned), c = regnKalkyle(bil.data), egen = bil.diesel?.[maned];
+  if (fort) return { kr: fort.diesel, kilde: 'ført' };
+  if (!(c.sumPerKm > 0)) return { kr: null, kilde: '' };
+  return egen === undefined ? { kr: c.diesel, kilde: 'beregnet' } : { kr: egen, kilde: 'egen' };
 }
 
 // Summerer bare biler som har både innkjørt beløp og utgifter, så summen ikke blander biler som mangler tall.
@@ -60,4 +68,4 @@ function fortjeneste(rader) {
   return { antall: med.length, inn, ut, rest: inn - ut, prosent: inn > 0 ? (inn - ut) / inn * 100 : null };
 }
 
-module.exports = { FAST, KALKYLE, FASTE_BELOP, MANED, lesTall, lesReg, fast, forer, fasteBelop, regnKalkyle, regnManed, utgift, fortjeneste };
+module.exports = { FAST, KALKYLE, FASTE_BELOP, MANED, lesTall, lesReg, fast, forer, fasteBelop, regnKalkyle, regnManed, utgift, dieselI, fortjeneste };
