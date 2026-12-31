@@ -396,6 +396,37 @@ test('DDD-mapper: filen legges i riktig mappe, og bare administrator ser den', a
   const etter = await side(); assert.ok(!etter.includes('Ola Nordmann')); assert.match(etter, /Kari Nordmann \(1 fil\)/); assert.match(etter, /AB 12345/);
 });
 
+test('en godkjent PC kan bare legge inn DDD-filer', async () => {
+  const crypto = require('node:crypto'), nokkel = crypto.randomBytes(32).toString('base64url'), hash = crypto.createHash('sha256').update(nokkel).digest('hex'), url = '/ddd/koble/' + hash;
+  const admin = (await login(ADMIN, PW)).cookie, bruker = await activeUser(admin, 'Pc', 'pc@eksempel.no', 'pc-sitt-passord-1');
+  const data = Buffer.from(Demo.cardFile(Demo.shifts([{ start: 29_000_160, plan: [['W', 30], ['D', 60], ['W', 30]] }]), { first: 'PER', surname: 'PCSEN' }));
+  const auth = { authorization: 'Bearer ' + nokkel }, pc = (method, u, extra = {}) => call(method, u, { ...extra, headers: { ...auth, 'sec-fetch-site': undefined, 'x-navn': 'per.DDD' } });
+  assert.equal((await pc('POST', '/ddd/fil', { data })).status, 401, 'ikke godkjent ennå'); assert.equal((await pc('GET', '/ddd/enhet')).status, 401);
+  // Uten innlogging: logg inn, og kom tilbake til godkjenningen.
+  const ut = await call('GET', url); assert.equal(ut.to, '/logg-inn'); assert.equal(ut.cookie, '__Host-koble=' + hash);
+  const inn = await login(ADMIN, PW, { cookie: ut.cookie }); assert.equal(inn.to, url); assert.match(inn.headers['set-cookie'][1], /^__Host-koble=;.*Max-Age=0/);
+  assert.equal((await login(ADMIN, PW, { cookie: '__Host-koble=//ond.no' })).to, '/');
+  const side = await call('GET', url, { cookie: inn.cookie }); assert.equal(side.status, 200); assert.ok(side.text.includes(`<code>${hash.slice(0, 3)} ${hash.slice(3, 6)}</code>`));
+  assert.equal((await pc('GET', '/ddd/enhet')).status, 401, 'siden alene godkjenner ikke');
+  assert.equal((await call('POST', url, { cookie: bruker })).status, 403);
+  assert.equal((await call('POST', url, { cookie: admin, headers: { 'sec-fetch-site': 'cross-site' } })).status, 403); assert.equal((await pc('GET', '/ddd/enhet')).status, 401);
+  assert.match((await call('POST', url, { cookie: admin })).text, /PC-en er koblet til/); assert.equal((await call('POST', url, { cookie: admin })).status, 200);
+  assert.equal((await pc('GET', '/ddd/enhet')).status, 200);
+  assert.deepEqual(JSON.parse((await pc('POST', '/ddd/fil', { data })).text), { mappe: 'Per Pcsen', ny: true }); assert.equal(JSON.parse((await pc('POST', '/ddd/fil', { data })).text).ny, false);
+  // Nøkkelen åpner ingenting annet.
+  for (const u of ['/', '/ddd/mapper', '/ddd/fil/1', '/ddd/sjekk/1', '/timelister', '/brukere', '/konto']) assert.equal((await pc('GET', u)).to, '/logg-inn', u);
+  for (const u of ['/ddd/slett', '/timelister/fil', '/brukere/ny', url]) assert.equal((await pc('POST', u, { data })).status, 403, u);
+  for (const x of ['Bearer ' + nokkel.slice(1), 'Bearer ' + hash, 'Basic x', 'Bearer ']) assert.equal((await call('POST', '/ddd/fil', { data, headers: { authorization: x } })).status, 401);
+  assert.ok(!fs.readdirSync(dir).some(f => fs.readFileSync(path.join(dir, f), 'latin1').includes(nokkel)), 'nøkkelen lagres ikke');
+  const mapper = (await call('GET', '/ddd/mapper', { cookie: admin })).text, id = mapper.match(/koble-fra"[^>]*><input type="hidden" name="id" value="(\d+)"/)[1]; assert.equal(mapper.match(/Koblet til /g).length, 1);
+  assert.equal((await call('POST', '/ddd/koble-fra', { cookie: admin, form: { id } })).status, 200); assert.equal((await pc('POST', '/ddd/fil', { data })).status, 401);
+  // Mister kontoen administratorrollen, stopper også PC-en.
+  await call('POST', '/brukere/rolle', { cookie: admin, form: { id: await idOf(admin, 'pc@eksempel.no') } });
+  assert.equal((await call('POST', url, { cookie: bruker })).status, 200); assert.equal((await pc('GET', '/ddd/enhet')).status, 200);
+  await call('POST', '/brukere/rolle', { cookie: admin, form: { id: await idOf(admin, 'pc@eksempel.no') } }); assert.equal((await pc('GET', '/ddd/enhet')).status, 401);
+  await call('POST', '/ddd/slett', { cookie: admin, form: { mappe: 'Per Pcsen' } });
+});
+
 test('opplastingen forteller hvor filene havnet', () => {
   assert.deepEqual(oppsummer([{ navn: 'a', mappe: 'Ola', ny: true }, { navn: 'b', mappe: 'Ola', ny: true }, { navn: 'c', mappe: 'Ola', ny: false }, { navn: 'd', feil: 'Ødelagt.' }]),
     ['Ola: 2 filer lagt inn', 'Ola: 1 fil lå der fra før', 'd: Ødelagt.']);

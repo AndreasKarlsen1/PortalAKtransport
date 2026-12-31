@@ -41,7 +41,7 @@ Kildekoden ligger i `kilde/`. Reglene er i `js/regler.js`, og forklaringene bruk
 
 ## Nettportalen
 
-`server/server.js` er innloggingen foran programmet. Den bruker bare det som følger med Node, og lagrer alt i én SQLite-fil. Administrator kan lagre DDD-filer under `/ddd/mapper`. Portalen leser filen og legger den i mappen til riktig fører (førerkort) eller bil (registreringsnummer). Filer som bare sjekkes under `/ddd`, blir i nettleseren og sendes aldri til serveren.
+`server/server.js` er innloggingen foran programmet. Den bruker bare det som følger med Node, og lagrer alt i én SQLite-fil. Administrator kan lagre DDD-filer under `/ddd/mapper`. Portalen leser filen og legger den i mappen til riktig fører (førerkort) eller bil (registreringsnummer). En PC kan godkjennes under `/ddd/koble/<avtrykk>` og får da bare lov til å legge inn filer. Filer som bare sjekkes under `/ddd`, blir i nettleseren og sendes aldri til serveren.
 
 Railway trenger et volum (brukerlisten ligger der) og variabelen `ADMIN_EPOST`. Første gang åpnes `/oppstart`. Den godtar bare denne adressen sammen med engangskoden som står i Railway-loggen, og stenges når passordet er satt.
 

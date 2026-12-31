@@ -20,7 +20,7 @@ const MAX_AGE = 7 * 24 * HOUR;     // og uansett etter 7 døgn
 const LOCK = 15 * MINUTE;
 const MAX_PER_EMAIL = 5, MAX_PER_IP = 30;
 const MIN_PASSWORD = 12, MAX_PASSWORD = 200;
-const COOKIE = '__Host-sesjon';
+const COOKIE = '__Host-sesjon', CONNECT_COOKIE = '__Host-koble', CONNECT = /^\/ddd\/koble\/([0-9a-f]{64})$/;
 const MAX_FILE = 5_000_000, MAX_FILES_TOTAL = 100_000_000; // timelister og DDD-filer ligger i databasen, med hver sin grense
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -205,7 +205,13 @@ function timesheetPage(me, files, { error = '', ok = '' } = {}) {
 ${list || '<p class="muted">Ingen timelister er lastet opp ennå.</p>'}</main><script src="/timelister.js"></script>`);
 }
 
-function dddPage(me, files, { error = '', ok = '' } = {}) {
+// PC-er som er godkjent, sender filer med sin egen nøkkel. Portalen lagrer bare et avtrykk av den.
+const connectPage = (me, hash) => html('Koble til PC', `${topBar(me)}<main class="page"><form class="card" method="post" action="/ddd/koble/${hash}"><h1>Koble PC-en til portalen?</h1>
+<p>Kontroller at det står samme kode i vinduet «Sorter DDD-filer»:</p><p><code>${hash.slice(0, 3)} ${hash.slice(3, 6)}</code></p>
+<p class="hint muted">PC-en kan bare legge inn DDD-filer. Den kan ikke se, hente eller slette noe. Godkjenn bare hvis du selv nettopp trykket på Koble til portalen.</p><button class="go">Godkjenn PC-en</button></form></main>`);
+
+function dddPage(me, files, devices, { error = '', ok = '' } = {}) {
+
   const drop = dropForm('/ddd/slett');
   const group = (kind, title, hint) => {
     const folders = [...Map.groupBy(files.filter(f => f.kind === kind), f => f.folder)];
@@ -218,7 +224,9 @@ function dddPage(me, files, { error = '', ok = '' } = {}) {
 <section class="card" id="felt"><h2>Legg inn nye filer</h2><p class="muted">Slipp filene her, eller trykk Velg filer. Portalen finner riktig fører eller bil selv.</p>
 <input id="filer" type="file" multiple accept=".ddd,.tgd,.c1b,.v1b,.esm,.DDD,.TGD,.C1B,.V1B,.ESM" hidden><button type="button" id="lastopp" class="go" disabled>Velg filer</button><div class="hint" id="status" role="status"></div>
 <p class="hint muted">Filene lagres i portalen, og bare administrator ser dem. <a href="/ddd">Sjekk en fil uten å lagre den</a></p></section>
-<div id="liste" class="page">${files.length ? group('card', 'Førere', 'Trykk på en fører for å sjekke kjøre- og hviletiden.') + group('vu', 'Biler', 'Bilfiler viser bare det som er kjørt i den bilen. Bruk førermappen for å sjekke en fører.') : '<p class="muted">Ingen DDD-filer er lagt inn ennå.</p>'}</div></main><script src="/dddmapper.js"></script>`);
+<div id="liste" class="page">${files.length ? group('card', 'Førere', 'Trykk på en fører for å sjekke kjøre- og hviletiden.') + group('vu', 'Biler', 'Bilfiler viser bare det som er kjørt i den bilen. Bruk førermappen for å sjekke en fører.') : '<p class="muted">Ingen DDD-filer er lagt inn ennå.</p>'}</div>
+${devices.length ? `<section class="card"><h2>PC-er som sender filer selv</h2><ul class="files">${devices.map(d => `<li><span>Koblet til ${esc(time.format(d.created))}</span><span class="muted">Sist brukt ${d.used ? esc(time.format(d.used)) : 'aldri'}</span>${dropForm('/ddd/koble-fra')('id', d.id, 'Koble fra', 'Koble fra PC', 'Koble fra PC-en? Den kan ikke sende flere filer før du godkjenner den på nytt.')}</li>`).join('')}</ul></section>` : ''}</main>
+<script src="/dddmapper.js"></script>`);
 }
 
 const setupPage = ({ error = '', name = '', email = '' } = {}) => html('Første gang', `<main class="center"><form class="card" method="post" action="/oppstart">
@@ -242,7 +250,8 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     CREATE TABLE IF NOT EXISTS rates (name TEXT PRIMARY KEY, value REAL NOT NULL);
     CREATE TABLE IF NOT EXISTS timesheets (id INTEGER PRIMARY KEY, folder TEXT NOT NULL, name TEXT NOT NULL, saved INTEGER NOT NULL, data BLOB NOT NULL, UNIQUE (folder, name));
     CREATE TABLE IF NOT EXISTS ddd_files (id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('card','vu')), folder TEXT NOT NULL, name TEXT NOT NULL, saved INTEGER NOT NULL,
-      hash TEXT NOT NULL UNIQUE, data BLOB NOT NULL);`);
+      hash TEXT NOT NULL UNIQUE, data BLOB NOT NULL);
+    CREATE TABLE IF NOT EXISTS devices (id INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, created INTEGER NOT NULL, used INTEGER);`);
   const get = (sql, ...a) => db.prepare(sql).get(...a);
   const all = (sql, ...a) => db.prepare(sql).all(...a);
   const run = (sql, ...a) => db.prepare(sql).run(...a);
@@ -329,8 +338,17 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     run('INSERT INTO ddd_files (kind, folder, name, saved, hash, data) VALUES (?, ?, ?, ?, ?, ?)', parsed.kind, folder, name, now(), hash, data);
     json(200, { mappe: folder, ny: true });
   }
+  // En godkjent PC har bare lov til å legge inn filer. Kontoen som godkjente den, må fortsatt være administrator.
+  async function fromDevice(req, res, post) {
+    const key = /^Bearer ([\w-]{43})$/.exec(req.headers.authorization)?.[1];
+    const d = key && get("SELECT d.id FROM devices d JOIN users u ON u.id = d.user_id WHERE d.hash = ? AND u.role = 'admin' AND u.blocked = 0", sha(key));
+    if (!d) return sendJson(res, 401, { feil: 'PC-en er ikke koblet til portalen.' });
+    run('UPDATE devices SET used = ? WHERE id = ?', now(), d.id);
+    return post ? saveDdd(req, res) : sendJson(res, 200, { ok: true });
+  }
   async function dddFiles(req, res, me, url, post) {
     if (me.role !== 'admin') return denied(res, me);
+    const show = (status, msg) => send(res, status, dddPage(me, listDdd(), all('SELECT id, created, used FROM devices ORDER BY id'), msg));
     if (post && url === '/ddd/fil') return saveDdd(req, res);
     const id = Number(url.match(/^\/ddd\/(?:fil|sjekk)\/(\d{1,15})$/)?.[1]) || 0;
     const file = !post && id && get('SELECT kind, folder, name, data FROM ddd_files WHERE id = ?', id);
@@ -340,10 +358,20 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     if (post && url === '/ddd/slett') {
       const f = await readForm(req);
       const n = f.has('id') ? run('DELETE FROM ddd_files WHERE id = ?', Number(f.get('id')) || 0).changes : run('DELETE FROM ddd_files WHERE folder = ?', f.get('mappe') || '').changes;
-      return send(res, n ? 200 : 404, dddPage(me, listDdd(), n ? { ok: `${count(n)} er slettet.` } : { error: 'Fant ikke filen.' }));
+      return show(n ? 200 : 404, n ? { ok: `${count(n)} er slettet.` } : { error: 'Fant ikke filen.' });
     }
-    if (url === '/ddd/mapper' && !post) return send(res, 200, dddPage(me, listDdd()));
-    send(res, 404, dddPage(me, listDdd(), { error: 'Fant ikke filen.' }));
+    const hash = CONNECT.exec(url)?.[1];
+    if (hash && !post) return send(res, 200, connectPage(me, hash));
+    if (hash) {
+      run('INSERT INTO devices (hash, user_id, created) VALUES (?, ?, ?) ON CONFLICT (hash) DO NOTHING', hash, me.id, now());
+      return show(200, { ok: 'PC-en er koblet til. Gå tilbake til vinduet «Sorter DDD-filer». Filene sendes nå av seg selv.' });
+    }
+    if (post && url === '/ddd/koble-fra') {
+      const n = run('DELETE FROM devices WHERE id = ?', Number((await readForm(req)).get('id')) || 0).changes;
+      return show(n ? 200 : 404, n ? { ok: 'PC-en er koblet fra.' } : { error: 'Fant ikke PC-en.' });
+    }
+    if (url === '/ddd/mapper' && !post) return show(200);
+    show(404, { error: 'Fant ikke filen.' });
   }
   function sendProgram(res, me, files) {
     res.setHeader('Content-Security-Policy', "frame-ancestors 'none'"); // programmet har sin egen, strengere regel i siden
@@ -364,9 +392,10 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
   const dummy = await hashPassword(crypto.randomBytes(16).toString('hex'));
   const tempPassword = () => crypto.randomBytes(12).toString('hex').match(/.{6}/g).join('-');
 
-  const cookieToken = req => (req.headers.cookie || '').split(';').map(c => c.trim()).find(c => c.startsWith(COOKIE + '='))?.slice(COOKIE.length + 1) || '';
+  const cookie = (req, name) => (req.headers.cookie || '').split(';').map(c => c.trim()).find(c => c.startsWith(name + '='))?.slice(name.length + 1) || '';
+  const setConnect = (res, value, age) => res.appendHeader('Set-Cookie', `${CONNECT_COOKIE}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${age}`);
   function session(req) {
-    const raw = cookieToken(req);
+    const raw = cookie(req, COOKIE);
     if (!raw) return null;
     const token = sha(raw), t = now();
     const s = get('SELECT s.created, s.seen, u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?', token);
@@ -435,7 +464,11 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     perEmail.clear(email); perIp.clear(ip);
     run('UPDATE users SET last_login = ? WHERE id = ?', now(), u.id);
     startSession(res, u.id);
-    go(res, fresh.must_change ? '/konto' : '/');
+    // Kom brukeren hit for å koble til en PC, fortsetter vi der.
+    const connect = '/ddd/koble/' + cookie(req, CONNECT_COOKIE), resume = CONNECT.test(connect);
+    if (resume) setConnect(res, '', 0);
+    go(res, fresh.must_change ? '/konto' : resume ? connect : '/');
+
   }
 
   async function changePassword(req, res, me) {
@@ -487,6 +520,7 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     }
     run('UPDATE users SET password = ?, must_change = 1 WHERE id = ?', hashed, u.id);
     run('DELETE FROM sessions WHERE user_id = ?', u.id);
+    run('DELETE FROM devices WHERE user_id = ?', u.id);
     perEmail.clear(u.email);
     return show(200, { temp: { name: u.name, password: temp } });
   }
@@ -501,6 +535,7 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     if (!['GET', 'HEAD', 'POST'].includes(req.method)) return send(res, 405, 'Ikke tillatt', 'text/plain; charset=utf-8');
     if (url === '/helse') return send(res, 200, 'ok', 'text/plain');
     if (url === '/stil.css') return send(res, 200, css, 'text/css; charset=utf-8');
+    if (req.headers.authorization && (post ? url === '/ddd/fil' : url === '/ddd/enhet')) return fromDevice(req, res, post);
     if (post && !sameSite(req)) return send(res, 403, 'Forespørselen kom ikke fra portalen.', 'text/plain; charset=utf-8');
 
     if (setupCode) {
@@ -512,7 +547,12 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
       if (post) return login(req, res);
       return me ? go(res, '/') : send(res, 200, loginPage());
     }
-    if (!me) return go(res, '/logg-inn');
+    if (!me) {
+      const hash = !post && CONNECT.exec(url)?.[1];
+      if (hash) setConnect(res, hash, 900);
+      return go(res, '/logg-inn');
+    }
+
     if (url === '/logg-ut' && post) {
       run('DELETE FROM sessions WHERE token = ?', me.token);
       res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`);
