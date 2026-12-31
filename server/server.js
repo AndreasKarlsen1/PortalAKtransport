@@ -320,10 +320,11 @@ ${trucks.length ? `<div class="tiles">${tiles}</div>` : '<p>Ingen lastebiler er 
 const ORE = new Intl.NumberFormat('nb-NO', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), krOre = n => `${Number.isInteger(n) ? nok(n) : ORE.format(n)} kr`;
 const regKey = s => s.replace(/[^\p{L}\p{N}]/gu, '').toUpperCase();
 // Boksen for automatisk henting: ikke koblet til, venter på godkjenning hos Microsoft, eller koblet til.
-function mailBox({ box, code, failed }) {
+function mailBox({ box, login, failed }) {
   const act = (what, label, cls = '') => `<form method="post" action="/regnskap/avregning/epost/${what}"><button${cls}>${label}</button></form>`;
   const when = n => new Intl.DateTimeFormat('nb-NO', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Oslo' }).format(n);
-  const body = code ? `<ol><li>Åpne <a href="${esc(code.url)}" target="_blank" rel="noopener noreferrer">${esc(code.url)}</a>.</li><li>Skriv koden <code>${esc(code.tekst)}</code> og logg inn med adressen som mottar avregningene.</li><li>Kontroller at tilgangen bare gjelder å lese e-post, og godta.</li></ol>${act('godkjent', 'Jeg har godkjent', ' class="go"')}<div class="drop">${act('avbryt', 'Avbryt')}</div>`
+  const body = login ? `<ol><li>Logg inn hos Microsoft med adressen som mottar avregningene.</li><li>Kontroller at tilgangen bare gjelder å lese e-post, og godta.</li></ol><p class="open"><a class="button" href="${esc(login)}">Logg inn hos Microsoft</a></p><div class="drop">${act('avbryt', 'Avbryt')}</div>`
+
     : box?.refresh ? `<p class="muted">Koblet til. Portalen ser etter nye avregninger i mappen «Avregning» hvert kvarter. Du godkjenner beløpene som før.</p><p class="hint">Sist sjekket: ${box.checked ? esc(when(box.checked)) : 'ikke ennå'}</p><div class="open">${act('hent', 'Hent nå')}${act('fra', 'Koble fra')}</div>`
     : `<p class="muted">Portalen kan hente nye avregninger fra mappen «Avregning» i e-posten. Den får bare lese, og du gir tilgangen selv hos Microsoft.</p><details${box?.client ? '' : ' open'}><summary>Program og katalog hos Microsoft</summary><form method="post" action="/regnskap/avregning/epost/koble" autocomplete="off" id="koble"><label for="client">Program-ID (klient)</label><input id="client" name="client" required maxlength="36" value="${esc(box?.client || '')}"><label for="tenant">Katalog-ID (leietaker)</label><input id="tenant" name="tenant" required maxlength="36" value="${esc(box?.tenant || '')}"></form></details><button class="go" form="koble">Koble til e-posten</button>`;
   return `<section class="card"><h2>Automatisk henting</h2>${note('err', box?.error)}${body}
@@ -565,11 +566,11 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     sett: id => !!get('SELECT 1 AS x FROM mail_seen WHERE id = ?', id),
     husk: (id, error) => run('INSERT INTO mail_seen (id, seen, error) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING', id, now(), error) } });
   // Knappene for automatisk henting. Gir meldingen som vises på siden.
-  async function mailAction(what, f) {
+  async function mailAction(what, f, back) {
     const fetched = r => r.error ? { error: r.error } : { ok: r.nye ? `${r.nye} ${r.nye === 1 ? 'ny avregning' : 'nye avregninger'} er hentet og venter på godkjenning.` : 'Ingen nye avregninger i e-posten.' };
     try {
-      if (what === 'koble') { await mail.koble((f.get('client') || '').trim(), (f.get('tenant') || '').trim()); return {}; }
-      if (what === 'godkjent') { await mail.godkjent(); const r = fetched(await mail.sjekk()); return r.ok ? { ok: 'E-posten er koblet til. ' + r.ok } : r; }
+      if (what === 'koble') { mail.koble((f.get('client') || '').trim(), (f.get('tenant') || '').trim(), back); return {}; }
+      if (what === 'svar') { await mail.godkjent(f); await mail.sjekk(); return {}; }
     } catch (e) { if (!e.visible) throw e; return { error: e.message }; }
     if (what === 'hent') return fetched(await mail.sjekk());
     if (what === 'avbryt') { mail.avbryt(); return {}; }
@@ -584,11 +585,13 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     const show = (status, msg) => {
       const list = all(`${COLS} ORDER BY month DESC, nr DESC`).map(s => { const posts = all('SELECT t.reg, p.amount FROM settlement_posts p JOIN trucks t ON t.id = p.truck_id WHERE p.settlement_id = ? ORDER BY t.reg', s.id);
         return { ...s, lines: lines(s.id), posts, left: Math.round((s.total - posts.reduce((n, p) => n + p.amount, 0)) * 100) / 100 }; });
-      send(res, status, settlementPage(me, list.filter(s => !s.approved), list.filter(s => s.approved), all('SELECT * FROM trucks ORDER BY reg').map(withMonths), { box: box(), code: mail.kode(), failed: all("SELECT error FROM mail_seen WHERE error <> '' ORDER BY seen DESC") }, msg));
+      send(res, status, settlementPage(me, list.filter(s => !s.approved), list.filter(s => s.approved), all('SELECT * FROM trucks ORDER BY reg').map(withMonths), { box: box(), login: mail.venter(), failed: all("SELECT error FROM mail_seen WHERE error <> '' ORDER BY seen DESC") }, msg));
     };
     if (url === '/regnskap/avregning' && !post) return show(200);
-    const mailWhat = post && url.match(/^\/regnskap\/avregning\/epost\/(koble|godkjent|avbryt|hent|fra|skjul)$/)?.[1];
-    if (mailWhat) { const msg = await mailAction(mailWhat, await readForm(req)); return show(msg.error ? 400 : 200, msg); }
+    const mailWhat = post && url.match(/^\/regnskap\/avregning\/epost\/(koble|avbryt|hent|fra|skjul)$/)?.[1], back = '/regnskap/avregning/epost/svar';
+    if (mailWhat) { const msg = await mailAction(mailWhat, await readForm(req), `https://${req.headers.host}${back}`); return show(msg.error ? 400 : 200, msg); }
+    // Tilbake fra Microsoft. Sender videre, så koden ikke blir stående i adressen.
+    if (url === back && !post) { const msg = await mailAction('svar', new URLSearchParams(req.url.split('?')[1] || '')); return msg.error ? show(400, msg) : go(res, '/regnskap/avregning'); }
     const [, id, what] = url.match(/^\/regnskap\/avregning\/(\d{1,15})\/(fil|godkjenn|angre|fjern)$/) || [], s = id && get(`${COLS} WHERE id = ?`, Number(id));
     if (!s || post === (what === 'fil')) return show(404, { error: 'Fant ikke avregningen.' });
     if (what === 'fil') return download(res, { name: s.name, data: get('SELECT data FROM settlements WHERE id = ?', s.id).data });

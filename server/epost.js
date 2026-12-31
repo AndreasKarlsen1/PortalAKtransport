@@ -1,36 +1,37 @@
 'use strict';
 // Henter avregninger fra mappen «Avregning» i e-posten (Microsoft Graph). Tilgangen er bare lesing (Mail.Read),
-// og eieren gir den selv hos Microsoft med en kode. Portalen ser aldri passordet.
+// og eieren gir den selv ved å logge inn hos Microsoft (PKCE, uten hemmelighet). Portalen ser aldri passordet.
+const { randomBytes, createHash } = require('node:crypto');
 const LOGIN = 'https://login.microsoftonline.com', GRAPH = 'https://graph.microsoft.com/v1.0', SCOPE = 'offline_access https://graph.microsoft.com/Mail.Read';
 const MAPPE = 'Avregning', DAG = 86_400_000, GUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const synlig = tekst => Object.assign(new Error(tekst), { visible: true });
 
 // store: les(), skriv(felter), nyNokkel(ny, gammel), sett(id) og husk(id, feil). lagre(data, navn) legger inn én avregning.
 function createMail({ store, lagre, maks, fetchImpl = fetch, now = Date.now }) {
-  let kode = null, iGang = null;
+  let venter = null, iGang = null;
   const kall = (url, o = {}) => fetchImpl(url, { ...o, signal: AbortSignal.timeout(20_000) }).catch(() => { throw synlig('Får ikke kontakt med Microsoft nå.'); });
   async function innlogging(tenant, del, felter) {
     const r = await kall(`${LOGIN}/${tenant}/oauth2/v2.0/${del}`, { method: 'POST', body: new URLSearchParams(felter) });
     return { ok: r.ok, status: r.status, d: await r.json().catch(() => ({})) };
   }
 
-  async function koble(client, tenant) {
+  // retur er adressen Microsoft sender eieren tilbake til. Den må være registrert på programmet.
+  function koble(client, tenant, retur) {
     if (!GUID.test(client) || !GUID.test(tenant)) throw synlig('Program-ID og katalog-ID skal være på formen 00000000-0000-0000-0000-000000000000.');
-    const { ok, d } = await innlogging(tenant, 'devicecode', { client_id: client, scope: SCOPE });
-    if (!ok || !/^https:\/\/([a-z.]+\.)?microsoft(online)?\.com\//.test(d.verification_uri || '')) throw synlig('Microsoft godtok ikke ID-ene. Kontroller dem og prøv igjen.');
     store.skriv({ client, tenant });
-    kode = { client, tenant, hemmelig: d.device_code, tekst: d.user_code, url: d.verification_uri, til: now() + d.expires_in * 1000 };
+    const bevis = randomBytes(32).toString('base64url'), state = randomBytes(32).toString('base64url');
+    const q = new URLSearchParams({ client_id: client, response_type: 'code', response_mode: 'query', redirect_uri: retur, scope: SCOPE, state, code_challenge: createHash('sha256').update(bevis).digest('base64url'), code_challenge_method: 'S256' });
+    venter = { client, tenant, retur, bevis, state, url: `${LOGIN}/${tenant}/oauth2/v2.0/authorize?${q}`, til: now() + 15 * 60_000 };
   }
 
-  async function godkjent() {
-    if (!kode || kode.til < now()) { kode = null; throw synlig('Koden er utløpt. Hent en ny.'); }
-    const { ok, d } = await innlogging(kode.tenant, 'token', { grant_type: 'urn:ietf:params:oauth:grant-type:device_code', client_id: kode.client, device_code: kode.hemmelig });
-    if (!ok || !d.refresh_token) {
-      if (d.error === 'authorization_pending' || d.error === 'slow_down') throw synlig('Microsoft har ikke fått godkjenningen ennå. Fullfør den der, vent noen sekunder og prøv igjen.');
-      kode = null;
-      throw synlig(d.error === 'authorization_declined' ? 'Tilgangen ble avslått hos Microsoft.' : 'Microsoft ga ikke tilgang. Hent en ny kode og prøv igjen.');
-    }
-    kode = null;
+  // Microsoft har sendt eieren tilbake. state viser at svaret hører til innloggingen som ble startet her, og gjelder én gang.
+  async function godkjent(svar) {
+    const v = venter;
+    if (!v || v.til < now() || svar.get('state') !== v.state) throw synlig('Innloggingen er utløpt. Trykk «Koble til e-posten» og prøv igjen.');
+    venter = null;
+    if (!svar.get('code')) throw synlig(svar.get('error') === 'access_denied' ? 'Tilgangen ble avslått hos Microsoft.' : 'Microsoft ga ikke tilgang. Prøv igjen.');
+    const { ok, d } = await innlogging(v.tenant, 'token', { grant_type: 'authorization_code', client_id: v.client, code: svar.get('code'), redirect_uri: v.retur, code_verifier: v.bevis, scope: SCOPE });
+    if (!ok || !d.refresh_token) throw synlig(`Microsoft ga ikke tilgang${Number.isInteger(d.error_codes?.[0]) ? ` (feil ${d.error_codes[0]})` : ''}. Prøv igjen.`);
     store.skriv({ refresh: d.refresh_token, since: store.les()?.since || now(), error: null });
   }
 
@@ -89,7 +90,7 @@ function createMail({ store, lagre, maks, fetchImpl = fetch, now = Date.now }) {
     return iGang;
   }
 
-  return { koble, godkjent, sjekk, avbryt: () => { kode = null; }, kode: () => (kode && kode.til > now() ? { tekst: kode.tekst, url: kode.url } : null) };
+  return { koble, godkjent, sjekk, avbryt: () => { venter = null; }, venter: () => (venter && venter.til > now() ? venter.url : null) };
 }
 
 module.exports = { createMail };
