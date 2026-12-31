@@ -45,4 +45,19 @@ function regnManed(m) {
   return { bil, sum, bilPerKm: per(bil, m.km), sumPerKm: per(sum, m.km) };
 }
 
-module.exports = { FAST, KALKYLE, FASTE_BELOP, MANED, lesTall, lesReg, fast, forer, fasteBelop, regnKalkyle, regnManed };
+// Utgiftene til en bil i en måned: det som er ført, ellers bilens egen beregning, ellers den felles kostnaden per km.
+function utgift(bil, maned, felles, kmIAret) {
+  const fort = bil.months.find(m => m.month === maned);
+  if (fort) return { kr: regnManed(fort).sum, kilde: 'ført' };
+  const c = regnKalkyle(bil.data);
+  if (c.sumPerKm > 0) return { kr: c.sum, kilde: 'beregnet' };
+  return felles && kmIAret ? { kr: felles * kmIAret / 12, kilde: 'felles kostnad' } : { kr: null, kilde: '' };
+}
+
+// Summerer bare biler som har både innkjørt beløp og utgifter, så summen ikke blander biler som mangler tall.
+function fortjeneste(rader) {
+  const med = rader.filter(r => r.inn !== null && r.ut !== null), sum = k => med.reduce((n, r) => n + r[k], 0), inn = sum('inn'), ut = sum('ut');
+  return { antall: med.length, inn, ut, rest: inn - ut, prosent: inn > 0 ? (inn - ut) / inn * 100 : null };
+}
+
+module.exports = { FAST, KALKYLE, FASTE_BELOP, MANED, lesTall, lesReg, fast, forer, fasteBelop, regnKalkyle, regnManed, utgift, fortjeneste };

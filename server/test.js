@@ -7,7 +7,7 @@ const { createApp } = require('./server.js');
 const { regnPris, regnVarebil, regnBom, sokBom } = require('./pris.js');
 const { sorterFiler } = require('./timelister.js');
 const { oppsummer } = require('./dddmapper.js');
-const { lesTall, lesReg, regnKalkyle, regnManed, fasteBelop } = require('./kostnad.js');
+const { lesTall, lesReg, regnKalkyle, regnManed, fasteBelop, utgift, fortjeneste } = require('./kostnad.js');
 require('../kilde/js/demo.js');
 const { Demo } = globalThis;
 
@@ -440,6 +440,16 @@ test('bilkostnader regnes riktig', () => {
   assert.deepEqual(['ab12345', ' AB  12345 ', 'ab 1234', 'x', '<b>1', 'BARE ORD'].map(lesReg), ['AB 12345', 'AB 12345', 'AB 1234', null, null, null]);
 });
 
+test('fortjeneste er innkjørt minus utgifter', () => {
+  const fort = { month: '2027-01', km: 1000, diesel: 6000, verksted: 1000, bom: 500, fast: 2500, sjafor: 5000 };
+  assert.deepEqual(utgift({ data: { km: 1000, leasing: 9000 }, months: [fort] }, '2027-01', 4, 12000), { kr: 15000, kilde: 'ført' });
+  assert.deepEqual(utgift({ data: { km: 1000, leasing: 9000 }, months: [fort] }, '2027-02', 4, 12000), { kr: 9000, kilde: 'beregnet' });
+  assert.deepEqual(utgift({ data: { leasing: 9000 }, months: [] }, '2027-02', 4, 12000), { kr: 4000, kilde: 'felles kostnad' });
+  assert.equal(utgift({ data: {}, months: [] }, '2027-02', 0, 12000).kr, null);
+  assert.deepEqual(fortjeneste([{ inn: 200, ut: 150 }, { inn: 0, ut: 30 }, { inn: null, ut: 999 }, { inn: 999, ut: null }]), { antall: 2, inn: 200, ut: 180, rest: 20, prosent: 10 });
+  assert.equal(fortjeneste([{ inn: 0, ut: 10 }]).prosent, null); assert.equal(fortjeneste([]).antall, 0);
+});
+
 test('bilkostnader: bare administrator fører, og tallene lagres', async () => {
   const admin = (await login(ADMIN, PW)).cookie, bruker = await activeUser(admin, 'Kost', 'kost@eksempel.no', 'kost-sitt-passord');
   const hent = (url, cookie = admin) => call('GET', url, { cookie }), send = (url, form, cookie = admin, x) => call('POST', url, { cookie, form, ...x });
@@ -478,6 +488,15 @@ test('bilkostnader: bare administrator fører, og tallene lagres', async () => {
   await send(url + '/maned', maned); s = await hent(url); assert.match(ren(s), /<strong>170 000 kr<\/strong>/); assert.equal(s.text.match(/Januar 2027<\/td>/g).length, 1, 'samme måned erstattes');
   for (const x of [{ maned: '2027-13' }, { maned: '' }, { km: '-5' }]) assert.equal((await send(url + '/maned', { ...maned, ...x })).status, 400);
   assert.match(ren(await hent('/kostnader')), /AB 55555<\/a><\/td><td>158 000 kr.*Januar 2027: 170 000 kr<\/td><td>17,00 kr/);
+  // Innkjørt: januar har ført 170 000 kr, februar bruker beregningen på 158 000 kr.
+  const id = url.split('/').pop(), inn = (maned, v, c) => send('/kostnader/innkjort', { maned, ['inn-' + id]: v }, c);
+  let p = await inn('2027-01', '200 000'); assert.equal(p.status, 303); assert.match(p.to, /^\/kostnader\?maned=2027-01&lagret=1#innkjort$/);
+  p = ren(await hent('/kostnader?maned=2027-01&lagret=1')); assert.match(p, /Innkjørt for januar 2027 er lagret/); assert.match(p, /170 000 kr \(ført\)<\/td><td><strong>30 000 kr/); assert.match(p, /Fortjeneste i januar 2027: 30 000 kr\. Innkjørt 200 000 kr minus utgifter 170 000 kr\. Det er 15 % av/);
+  await inn('2027-02', '150000,50'); p = ren(await hent('/kostnader?maned=2027-02')); assert.match(p, /158 000 kr \(beregnet\)/); assert.match(p, /class="err">Underskudd i februar 2027: 8 000 kr/); assert.match(p, /value="150000,5"/);
+  p = await inn('2027-02', '"><i>x'); assert.equal(p.status, 400); assert.match(p.text, /Innkjørt for AB 55555 må være et tall/); assert.ok(!p.text.includes('<i>x')); assert.match(p.text, /name="maned" value="2027-02"/);
+  assert.equal((await inn('2027-13', '1')).status, 400); assert.equal((await inn('2027-02', '1', bruker)).status, 403);
+  await inn('2027-02', ''); p = ren(await hent('/kostnader?maned=2027-02')); assert.doesNotMatch(p, /Underskudd|Fortjeneste i/); assert.match(ren(await hent('/kostnader?maned=2027-01')), /Fortjeneste i januar/, 'andre måneder røres ikke');
+  assert.equal((await hent('/kostnader?maned=<i>x')).status, 200); assert.ok(!(await hent('/kostnader?maned=%3Ci%3Ex')).text.includes('<i>x'));
   for (const u of ['/kostnader', url]) { const r = await hent(u, bruker); assert.equal(r.status, 403); assert.ok(!r.text.includes('55555')); }
   for (const u of ['/kostnader/ny', url, url + '/maned', url + '/slett']) assert.equal((await send(u, tall, bruker)).status, 403);
   assert.equal((await send(url + '/slett', {}, admin, { headers: { 'sec-fetch-site': 'cross-site' } })).status, 403);
