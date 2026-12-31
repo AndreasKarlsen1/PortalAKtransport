@@ -450,6 +450,9 @@ test('bilkostnader: bare administrator fører, og tallene lagres', async () => {
   assert.equal((await send('/kostnader/km', { km: 'x' })).status, 400); assert.equal((await send('/kostnader/km', { km: '1001' })).status, 400); assert.equal((await send('/kostnader/km', { km: '4' }, bruker)).status, 403);
   let o = ren(await send('/kostnader/km', { km: '4,25' })); assert.ok(o.includes(`Det er ${to(sats - 4.25)} kr til overs per km.`)); assert.match(o, /Ikke fylt ut<\/td><td colspan="2">4,25 kr \(felles\)/); assert.match(o, /name="km"[^>]*value="4,25"/);
   assert.match(ren(await hent(url)), /den felles kostnaden, 4,25 kr per km/);
+  // Bare faste kostnader uten kilometer: summen vises, men den felles kostnaden per km gjelder fortsatt.
+  assert.match(ren(await send(url, { forsikring: '1500' })), /den felles kostnaden, 4,25 kr per km/);
+  assert.match(ren(await hent('/kostnader')), /AB 55555<\/a><\/td><td>1 500 kr<\/td><td colspan="2">4,25 kr \(felles\)/);
   o = ren(await send('/kostnader/km', { km: String(sats + 1) })); assert.match(o, /Satsen er 1,00 kr for lav per km/);
   const tall = { leasing: '15 000', forsikring: '5000', avgifter: '1000', annet: '4000', km: '8000', forbruk: '3', dieselpris: '20', dekk: '0,25', service: '0,5', bom: '9000', sjafor: '60000' };
   let s = await send(url, tall); assert.equal(s.status, 200);

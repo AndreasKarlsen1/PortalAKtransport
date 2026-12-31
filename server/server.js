@@ -239,15 +239,15 @@ const show0 = n => n ? String(n).replace('.', ',') : '';
 
 // Sammenligner en kostnad per km med satsen kunden betaler i Prising.
 const versusRate = (cost, rate) => rate >= cost ? `Det er ${krKm(rate - cost)} til overs per km.` : `Satsen er ${krKm(cost - rate)} for lav per km.`;
-const hasNumbers = t => kost.regnKalkyle(t.data).sum > 0;
+const hasNumbers = t => kost.regnKalkyle(t.data).sumPerKm > 0; // uten kilometer finnes ingen egen kostnad per km
 
 function costPage(me, trucks, suggested, common, kmRate, { error = '', ok = '', reg = '', km = null } = {}) {
   const rows = trucks.map(t => {
     const c = kost.regnKalkyle(t.data), last = t.months[0], m = last && kost.regnManed(last);
-    return `<tr><td><a href="/kostnader/${t.id}">${esc(t.reg)}</a></td>${c.sum ? `<td>${kr(c.sum)}</td><td>${krKm(c.bilPerKm)}</td><td>${krKm(c.sumPerKm)}</td>` : `<td>Ikke fylt ut</td><td colspan="2">${common ? krKm(common) + ' (felles)' : '–'}</td>`}<td>${last ? `${monthName(last.month)}: ${kr(m.sum)}` : 'Ingen måneder ført'}</td><td>${last ? krKm(m.sumPerKm) : '–'}</td></tr>`;
+    return `<tr><td><a href="/kostnader/${t.id}">${esc(t.reg)}</a></td><td>${c.sum ? kr(c.sum) : 'Ikke fylt ut'}</td>${hasNumbers(t) ? `<td>${krKm(c.bilPerKm)}</td><td>${krKm(c.sumPerKm)}</td>` : `<td colspan="2">${common ? krKm(common) + ' (felles)' : '–'}</td>`}<td>${last ? `${monthName(last.month)}: ${kr(m.sum)}` : 'Ingen måneder ført'}</td><td>${last ? krKm(m.sumPerKm) : '–'}</td></tr>`;
   }).join('');
   return html('Bilkostnader', `${topBar(me)}<main class="page"><h1>Bilkostnader</h1><p class="muted">Hva hver lastebil koster per måned og per kilometer. Alle beløp er uten mva. Bare administrator ser dem.</p>${note('err', error)}${note('ok', ok)}
-<form class="card" method="post" action="/kostnader/km" autocomplete="off"><h2>Felles kostnad per km</h2><p class="muted">Brukes for lastebiler der du ikke har fylt ut egne tall.</p>
+<form class="card" method="post" action="/kostnader/km" autocomplete="off"><h2>Felles kostnad per km</h2><p class="muted">Brukes for lastebiler der du ikke har fylt ut kilometer per måned.</p>
 ${numField('felles', 'km', 'Kostnad, kr per km', km ?? show0(common))}<button class="go">Lagre</button>
 ${common ? `<p class="${kmRate >= common ? 'ok' : 'err'}">Kostnaden er ${krKm(common)} per km, og satsen for lastebil i Prising er ${krKm(kmRate)}. ${versusRate(common, kmRate)}</p>` : ''}</form>
 ${trucks.length ? `<div class="wrap"><table><thead><tr><th>Lastebil</th><th>Beregnet per måned</th><th>Per km uten sjåfør</th><th>Per km med sjåfør</th><th>Siste førte måned</th><th>Per km</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}
@@ -259,7 +259,7 @@ function truckPage(me, t, common, kmRate, thisMonth, { error = '', ok = '', form
   const v = t.data, c = kost.regnKalkyle(v), row = (l, n, cls = '') => `<dt${cls}>${l}</dt><dd${cls}>${n}</dd>`, big = ' class="big"';
   const inputs = keys => keys.map(k => numField('k-' + k, k, kost.KALKYLE[k], form ? form.get(k) : show0(v[k]))).join('');
   const diff = c.driftPerKm === null ? null : kmRate - c.driftPerKm;
-  const shared = common && !hasNumbers(t) ? `<p class="hint">Bilen har ingen egne tall ennå. Da gjelder den felles kostnaden, ${krKm(common)} per km.</p>` : '';
+  const shared = common && !hasNumbers(t) ? `<p class="hint">Fyll ut kostnadene og kilometer per måned for å få bilens egen kostnad per km. Til da gjelder den felles kostnaden, ${krKm(common)} per km.</p>` : '';
   const compare = diff === null || !c.fast && !c.diesel ? '' : `<p class="${diff >= 0 ? 'ok' : 'err'}">Kilometersatsen for lastebil i Prising er ${krKm(kmRate)}. Bilen koster ${krKm(c.driftPerKm)} per km uten sjåfør, bom og ferge. ${versusRate(c.driftPerKm, kmRate)}</p>`;
   const mv = (k, d = '') => monthForm ? monthForm.get(k) : d;
   const months = t.months.map(m => { const r = kost.regnManed(m); return `<tr><td>${monthName(m.month)}</td><td>${nok(m.km)}</td><td>${kr(m.fast)}</td><td>${kr(m.diesel)}</td><td>${kr(m.verksted)}</td><td>${kr(m.bom)}</td><td>${kr(m.sjafor)}</td><td><strong>${kr(r.sum)}</strong></td><td>${krKm(r.bilPerKm)}</td><td>${krKm(r.sumPerKm)}</td>
