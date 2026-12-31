@@ -594,7 +594,10 @@ test('avregning: godkjennes før beløpene legges på bilene, og kan angres', as
   await last(lagAvregning({ nr: '502', turer: [['', 100.01]] }), 'Maut.pdf'); const id2 = (await hent(base)).text.match(/avregning\/(\d+)\/godkjenn/)[1];
   r = await send(`${base}/${id2}/godkjenn`); assert.equal(r.status, 400); assert.match(r.text, /Velg hvor beløpet uten bil/);
   await send(`${base}/${id2}/godkjenn`, { uten: b }); assert.equal(await inn(b), '7100,01'); await send(`${base}/${id2}/angre`); assert.equal(await inn(b), '7000');
-  const antall = (await hent('/kostnader')).text.match(/name="inn-\d+"/g).length; r = await send(`${base}/${id2}/godkjenn`, { uten: 'del' }); assert.match(r.text, new RegExp(`lagt inn på ${antall} bil`)); await send(`${base}/${id2}/angre`);
+  // Deles bare på biler med innkjørt den måneden.
+  await send('/regnskap/' + a, { aar: '2031', 'inn-02': '' }); r = await send(`${base}/${id2}/godkjenn`, { uten: 'del' }); assert.match(r.text, /lagt inn på 1 bil\./); assert.deepEqual([await inn(a), await inn(b)], ['', '7100,01']); await send(`${base}/${id2}/angre`);
+  await send('/regnskap/' + a, { aar: '2031', 'inn-02': '2 850,50' }); r = await send(`${base}/${id2}/godkjenn`, { uten: 'del' }); assert.match(r.text, /lagt inn på 2 biler/); assert.deepEqual([await inn(a), await inn(b)], ['2900,5', '7050,01']); await send(`${base}/${id2}/angre`);
+  await last(lagAvregning({ nr: '503', dato: '15.07.2032', turer: [['', 10]] }), 'Tom.pdf'); const id3 = (await hent(base)).text.match(/<h2>Avregning 503[\s\S]*?avregning\/(\d+)\/godkjenn/)[1]; r = await send(`${base}/${id3}/godkjenn`, { uten: 'del' }); assert.equal(r.status, 400); assert.match(r.text, /Ingen biler har innkjørt i juli 2032/); await send(`${base}/${id3}/fjern`);
   assert.match((await send(`${base}/${id2}/fjern`)).text, /502 er fjernet/);
   await stop(); await start(); await send(`${base}/${id}/angre`); assert.deepEqual([await inn(a), await inn(b)], ['100', '']); assert.equal((await send(`${base}/${id}/angre`)).status, 409);
   for (const u of [base, `${base}/${id}/fil`]) assert.equal((await hent(u, bruker)).status, 403); assert.equal((await last(fil, 'a.pdf', bruker)).status, 403); assert.equal((await send(`${base}/${id}/godkjenn`, {}, bruker)).status, 403);

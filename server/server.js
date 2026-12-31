@@ -339,7 +339,7 @@ function settlementPage(me, waiting, done, trucks, mail, { error = '', ok = '' }
     const rest = s.lines.find(l => !l.reg);
     return `<section class="card smal"><h2>Avregning ${esc(s.nr)}, ${monthName(s.month).toLowerCase()}</h2><p class="muted"><a href="/regnskap/avregning/${s.id}/fil">${esc(s.name)}</a>. Total ${krOre(s.total)} uten mva.</p>
 <form method="post" action="/regnskap/avregning/${s.id}/godkjenn">${rows ? `<div class="wrap"><table><thead><tr><th>Bil</th><th>Beløp</th><th>${esc(monthName(s.month))}</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}
-${rest ? `<label for="uten-${s.id}">${krOre(rest.amount)} står uten bil. Hvor skal det?</label><select id="uten-${s.id}" name="uten" required><option value="">Velg</option><option value="del">Del likt på alle bilene</option>${trucks.map(t => `<option value="${t.id}">${esc(t.reg)}</option>`).join('')}<option value="nei">Ikke ta det med</option></select>` : ''}
+${rest ? `<label for="uten-${s.id}">${krOre(rest.amount)} står uten bil. Hvor skal det?</label><select id="uten-${s.id}" name="uten" required><option value="">Velg</option><option value="del">Del likt på bilene med innkjørt i ${monthName(s.month).toLowerCase()}</option>${trucks.map(t => `<option value="${t.id}">${esc(t.reg)}</option>`).join('')}<option value="nei">Ikke ta det med</option></select>` : ''}
 <button class="go">Godkjenn og legg inn</button></form><div class="drop">${act(s, 'fjern', 'Fjern')}</div></section>`;
   }).join('');
   const rows = done.map(s => `<tr><td><a href="/regnskap/avregning/${s.id}/fil">${esc(s.nr)}</a></td><td>${esc(monthName(s.month))}</td><td>${krOre(s.total)}</td><td>${s.posts.map(p => `${esc(p.reg)}: ${krOre(p.amount)}`).join('<br>') || 'Ingen'}${s.left ? `<br><span class="off">Ikke lagt inn: ${krOre(s.left)}</span>` : ''}</td><td>${act(s, 'angre', 'Angre')}</td></tr>`).join('');
@@ -618,7 +618,12 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
         else if (choice !== 'behold') return show(400, { error: `${t.reg} har et annet beløp i ${monthName(s.month).toLowerCase()} fra før. Velg hva som skal gjelde.` });
         continue; }
       const to = f.get('uten'), one = trucks.find(t => String(t.id) === to);
-      if (to === 'del' && trucks.length) del(l.amount, trucks.length).forEach((n, i) => add(trucks[i], n));
+      if (to === 'del') {
+        // Bare biler som kjørte den måneden. Et beløp på en bil som sto, ville gitt den utgifter for en hel måned.
+        const drove = trucks.filter(t => t.income[s.month] || lines(s.id).some(x => x.reg && x.reg === regKey(t.reg)));
+        if (!drove.length) return show(400, { error: `Ingen biler har innkjørt i ${monthName(s.month).toLowerCase()} ennå. Legg inn det først, eller velg en bil.` });
+        del(l.amount, drove.length).forEach((n, i) => add(drove[i], n));
+      }
       else if (one) add(one, l.amount);
       else if (to !== 'nei') return show(400, { error: `Velg hvor beløpet uten bil i avregning ${s.nr} skal.` });
     }
