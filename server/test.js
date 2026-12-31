@@ -445,9 +445,15 @@ test('bilkostnader: bare administrator fører, og tallene lagres', async () => {
   assert.equal((await send('/kostnader/ny', { reg: '<b>' })).status, 400);
   const ny = await send('/kostnader/ny', { reg: 'ab55555' }), url = ny.to; assert.equal(ny.status, 303); assert.match(url, /^\/kostnader\/\d+$/);
   assert.equal((await send('/kostnader/ny', { reg: 'AB 55555' })).to, url, 'samme bil legges ikke inn to ganger');
+  // Felles kostnad per km gjelder til bilen har egne tall.
+  const sats = Number((await hent('/prising')).text.match(/data-km="([\d.]+)"/)[1]), to = n => n.toFixed(2).replace('.', ',');
+  assert.equal((await send('/kostnader/km', { km: 'x' })).status, 400); assert.equal((await send('/kostnader/km', { km: '1001' })).status, 400); assert.equal((await send('/kostnader/km', { km: '4' }, bruker)).status, 403);
+  let o = ren(await send('/kostnader/km', { km: '4,25' })); assert.ok(o.includes(`Det er ${to(sats - 4.25)} kr til overs per km.`)); assert.match(o, /Ikke fylt ut<\/td><td colspan="2">4,25 kr \(felles\)/); assert.match(o, /name="km"[^>]*value="4,25"/);
+  assert.match(ren(await hent(url)), /den felles kostnaden, 4,25 kr per km/);
+  o = ren(await send('/kostnader/km', { km: String(sats + 1) })); assert.match(o, /Satsen er 1,00 kr for lav per km/);
   const tall = { leasing: '15 000', forsikring: '5000', avgifter: '1000', annet: '4000', km: '8000', forbruk: '3', dieselpris: '20', dekk: '0,25', service: '0,5', bom: '9000', sjafor: '60000' };
   let s = await send(url, tall); assert.equal(s.status, 200);
-  assert.match(ren(s), /Sum per måned<\/dt><dd class="big">148 000 kr/); assert.match(ren(s), /Per km uten sjåfør<\/dt><dd>11,00 kr/); assert.match(ren(s), /Per km med sjåfør<\/dt><dd class="big">18,50 kr/); assert.match(ren(s), /uten sjåfør, bom og ferge/);
+  assert.doesNotMatch(s.text, /den felles kostnaden/); assert.match(ren(s), /Sum per måned<\/dt><dd class="big">148 000 kr/); assert.match(ren(s), /Per km uten sjåfør<\/dt><dd>11,00 kr/); assert.match(ren(s), /Per km med sjåfør<\/dt><dd class="big">18,50 kr/); assert.match(ren(s), /uten sjåfør, bom og ferge/);
   // Feil i ett felt lagrer ingenting, og det du skrev står igjen.
   s = await send(url, { ...tall, leasing: '1', dekk: '"><i>x' }); assert.equal(s.status, 400); assert.match(s.text, /«Dekk, kr per km» må være et tall/); assert.ok(!s.text.includes('<i>x')); assert.match(s.text, /name="leasing"[^>]*value="1"/);
   assert.match((await hent(url)).text, /name="leasing"[^>]*value="15000"/);
