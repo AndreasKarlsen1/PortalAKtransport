@@ -9,6 +9,9 @@ const { DatabaseSync } = require('node:sqlite');
 const { createRoute } = require('./rute.js');
 const { createTolls } = require('./bom.js');
 const { FILTYPER } = require('./timelister.js');
+const { DDDTYPER } = require('./dddmapper.js');
+require('../kilde/js/ddd.js'); require('../kilde/js/mapper.js'); // samme leser som i nettleseren
+const { DDD, Mapper } = globalThis;
 
 const scrypt = promisify(crypto.scrypt);
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
@@ -18,7 +21,7 @@ const LOCK = 15 * MINUTE;
 const MAX_PER_EMAIL = 5, MAX_PER_IP = 30;
 const MIN_PASSWORD = 12, MAX_PASSWORD = 200;
 const COOKIE = '__Host-sesjon';
-const MAX_FILE = 5_000_000, MAX_FILES_TOTAL = 100_000_000; // timelister ligger i databasen
+const MAX_FILE = 5_000_000, MAX_FILES_TOTAL = 100_000_000; // timelister og DDD-filer ligger i databasen, med hver sin grense
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
@@ -86,6 +89,7 @@ details{margin:14px 0 6px;padding:12px 14px;border:1px solid #dfe3e8;border-radi
 dl{display:grid;grid-template-columns:1fr auto;margin:8px 0 0}dt,dd{margin:0;padding:8px 0;border-bottom:1px solid #eceff2}dd{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .big{font-weight:600;font-size:20px;padding:14px 0}
 .files{list-style:none;padding:0;font-size:15px}.files li{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;padding:8px 0;border-top:1px solid #eceff2}.files a{margin-right:auto;overflow-wrap:anywhere}.drop{margin-top:12px}
+.card.over{outline:3px dashed #2370cd}.open{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-top:12px}.open a.go{margin:0}.group{display:grid;gap:12px}.group h2{margin:0}
 code{font:600 18px/1.4 ui-monospace,Consolas,monospace;user-select:all}`;
 
 const html = (title, body) => `<!DOCTYPE html>
@@ -101,11 +105,11 @@ const loginPage = (email = '', error = '') => html('Logg inn', `<main class="cen
 <label for="passord">Passord</label><input id="passord" name="passord" type="password" autocomplete="current-password" required maxlength="${MAX_PASSWORD}"${email ? ' autofocus' : ''}>
 <button class="go">Logg inn</button><p class="hint muted">Glemt passord? Kontakt administrator.</p></form></main>`);
 
-const homePage = u => html('Startside', `${topBar(u)}<main class="page"><h1>Hva vil du gjøre?</h1><div class="tiles">
-<a class="card tile" href="/ddd"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M2 38h40" stroke="#8a939e" stroke-width="2"/><path d="M4 30h6v8H4zM30 24h4v14h-4z" fill="#8a939e"/><path d="M12 8h8v30h-8zM22 8h6v30h-6zM36 14h5v24h-5z" fill="#2370cd"/></svg><h2>DDD-filer</h2><p class="muted">Sjekk kjøre- og hviletid fra førerkort og fartsskriver.</p></a>
+const homePage = u => { const admin = u.role === 'admin'; return html('Startside', `${topBar(u)}<main class="page"><h1>Hva vil du gjøre?</h1><div class="tiles">
+<a class="card tile" href="${admin ? '/ddd/mapper' : '/ddd'}"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M2 38h40" stroke="#8a939e" stroke-width="2"/><path d="M4 30h6v8H4zM30 24h4v14h-4z" fill="#8a939e"/><path d="M12 8h8v30h-8zM22 8h6v30h-6zM36 14h5v24h-5z" fill="#2370cd"/></svg><h2>DDD-filer</h2><p class="muted">${admin ? 'Mapper for førere og biler. Sjekk kjøre- og hviletid.' : 'Sjekk kjøre- og hviletid fra førerkort og fartsskriver.'}</p></a>
 <a class="card tile" href="/prising"><svg viewBox="0 0 44 44" aria-hidden="true"><rect x="7" y="3" width="30" height="38" rx="4" fill="none" stroke="#2370cd" stroke-width="3"/><path d="M13 10h18v7H13z" fill="#2370cd"/><path d="M13 23h4v4h-4zM20 23h4v4h-4zM27 23h4v4h-4zM13 31h4v4h-4zM20 31h4v4h-4zM27 31h4v4h-4z" fill="#8a939e"/></svg><h2>Prising</h2><p class="muted">Regn ut pris for lastebil eller varebil.</p></a>
-${u.role === 'admin' ? `<a class="card tile" href="/timelister"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#8a939e" stroke-width="3" stroke-linejoin="round"/><circle cx="22" cy="25" r="8" fill="#2370cd"/><path d="M22 20v5l4 2" fill="none" stroke="#fff" stroke-width="2"/></svg><h2>Timelister</h2><p class="muted">Mapper med timelister. Bare administrator ser dem.</p></a>` : ''}
-</div></main>`);
+${admin ? `<a class="card tile" href="/timelister"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#8a939e" stroke-width="3" stroke-linejoin="round"/><circle cx="22" cy="25" r="8" fill="#2370cd"/><path d="M22 20v5l4 2" fill="none" stroke="#fff" stroke-width="2"/></svg><h2>Timelister</h2><p class="muted">Mapper med timelister. Bare administrator ser dem.</p></a>` : ''}
+</div></main>`); };
 
 const RATES = {
   dogn: ['Sjåfør, kr per døgn', 100_000], km: ['Bil, kr per km', 1000], farlig: ['Farlig gods, kr per avsender', 100_000], fortjeneste: ['Fortjeneste, % av prisen', 90],
@@ -186,9 +190,10 @@ ${temp ? `<div class="card" role="status"><h2>Midlertidig passord for ${esc(temp
 </div><button class="go">Opprett bruker</button></form></main>`);
 }
 
+const count = n => `${n} ${n === 1 ? 'fil' : 'filer'}`;
+const dropForm = action => (name, value, label, aria, ask) => `<form method="post" action="${action}" data-sporsmal="${esc(ask)}"><input type="hidden" name="${name}" value="${esc(value)}"><button disabled aria-label="${esc(aria)}">${label}</button></form>`;
 function timesheetPage(me, files, { error = '', ok = '' } = {}) {
-  const folders = Map.groupBy(files, f => f.folder), count = n => `${n} ${n === 1 ? 'fil' : 'filer'}`;
-  const drop = (name, value, label, aria, ask) => `<form method="post" action="/timelister/slett" data-sporsmal="${esc(ask)}"><input type="hidden" name="${name}" value="${esc(value)}"><button disabled aria-label="${esc(aria)}">${label}</button></form>`;
+  const folders = Map.groupBy(files, f => f.folder), drop = dropForm('/timelister/slett');
   const list = [...folders].map(([folder, items]) => `<details class="card"><summary>${esc(folder)} (${count(items.length)})</summary><ul class="files">${
     items.map(f => `<li data-fil="${esc(folder + '/' + f.name)}"><a href="/timelister/fil/${f.id}">${esc(f.name)}</a><span class="muted">${esc(time.format(f.saved))}</span>${
       drop('id', f.id, 'Slett', 'Slett ' + f.name, `Slette «${f.name}» fra portalen? Det kan ikke angres.`)}</li>`).join('')
@@ -198,6 +203,22 @@ function timesheetPage(me, files, { error = '', ok = '' } = {}) {
 <input id="mappe" type="file" webkitdirectory multiple hidden><button type="button" id="lastopp" class="go" disabled>Velg mappe</button><p class="hint" id="status" role="status"></p>
 <p class="hint muted">Trykk på en fil for å laste den ned. Endrer du den i Excel, laster du opp mappen på nytt. Da erstattes filer med samme navn.</p></section>
 ${list || '<p class="muted">Ingen timelister er lastet opp ennå.</p>'}</main><script src="/timelister.js"></script>`);
+}
+
+function dddPage(me, files, { error = '', ok = '' } = {}) {
+  const drop = dropForm('/ddd/slett');
+  const group = (kind, title, hint) => {
+    const folders = [...Map.groupBy(files.filter(f => f.kind === kind), f => f.folder)];
+    return folders.length ? `<div class="group"><h2>${title}</h2><p class="muted">${hint}</p>${folders.map(([folder, items]) => `<details class="card"><summary>${esc(folder)} (${count(items.length)})</summary>
+<div class="open"><a class="go" href="/ddd/sjekk/${items[0].id}">Sjekk kjøre- og hviletid</a></div><ul class="files">${
+      items.map(f => `<li><a href="/ddd/fil/${f.id}">${esc(f.name)}</a><span class="muted">Lagt inn ${esc(time.format(f.saved))}</span>${drop('id', f.id, 'Slett', 'Slett ' + f.name, `Slette «${f.name}» fra portalen? Det kan ikke angres.`)}</li>`).join('')
+    }</ul><div class="drop">${drop('mappe', folder, 'Slett hele mappen', 'Slett hele mappen ' + folder, `Slette mappen «${folder}» med ${count(items.length)} fra portalen? Det kan ikke angres.`)}</div></details>`).join('')}</div>` : '';
+  };
+  return html('DDD-filer', `${topBar(me)}<main class="page"><h1>DDD-filer</h1>${note('err', error)}${note('ok', ok)}
+<section class="card" id="felt"><h2>Legg inn nye filer</h2><p class="muted">Slipp filene her, eller trykk Velg filer. Portalen finner riktig fører eller bil selv.</p>
+<input id="filer" type="file" multiple accept=".ddd,.tgd,.c1b,.v1b,.esm,.DDD,.TGD,.C1B,.V1B,.ESM" hidden><button type="button" id="lastopp" class="go" disabled>Velg filer</button><div class="hint" id="status" role="status"></div>
+<p class="hint muted">Filene lagres i portalen, og bare administrator ser dem. <a href="/ddd">Sjekk en fil uten å lagre den</a></p></section>
+<div id="liste" class="page">${files.length ? group('card', 'Førere', 'Trykk på en fører for å sjekke kjøre- og hviletiden.') + group('vu', 'Biler', 'Bilfiler viser bare det som er kjørt i den bilen. Bruk førermappen for å sjekke en fører.') : '<p class="muted">Ingen DDD-filer er lagt inn ennå.</p>'}</div></main><script src="/dddmapper.js"></script>`);
 }
 
 const setupPage = ({ error = '', name = '', email = '' } = {}) => html('Første gang', `<main class="center"><form class="card" method="post" action="/oppstart">
@@ -219,7 +240,9 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       created INTEGER NOT NULL, seen INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS rates (name TEXT PRIMARY KEY, value REAL NOT NULL);
-    CREATE TABLE IF NOT EXISTS timesheets (id INTEGER PRIMARY KEY, folder TEXT NOT NULL, name TEXT NOT NULL, saved INTEGER NOT NULL, data BLOB NOT NULL, UNIQUE (folder, name));`);
+    CREATE TABLE IF NOT EXISTS timesheets (id INTEGER PRIMARY KEY, folder TEXT NOT NULL, name TEXT NOT NULL, saved INTEGER NOT NULL, data BLOB NOT NULL, UNIQUE (folder, name));
+    CREATE TABLE IF NOT EXISTS ddd_files (id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('card','vu')), folder TEXT NOT NULL, name TEXT NOT NULL, saved INTEGER NOT NULL,
+      hash TEXT NOT NULL UNIQUE, data BLOB NOT NULL);`);
   const get = (sql, ...a) => db.prepare(sql).get(...a);
   const all = (sql, ...a) => db.prepare(sql).all(...a);
   const run = (sql, ...a) => db.prepare(sql).run(...a);
@@ -259,10 +282,16 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
   }
 
   const listFiles = () => all('SELECT id, folder, name, saved FROM timesheets ORDER BY folder COLLATE NOCASE, folder, name COLLATE NOCASE');
+  const sendJson = (res, status, d) => send(res, status, JSON.stringify(d), 'application/json; charset=utf-8');
+  const header = (req, k) => { try { return decodeURIComponent(req.headers[k] || '').normalize('NFC').trim(); } catch { return ''; } };
+  const denied = (res, me) => send(res, 403, html('Ingen tilgang', `${topBar(me)}<main class="page"><h1>Bare administrator har tilgang hit</h1></main>`));
+  function download(res, file) {
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.name).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())}`);
+    send(res, 200, Buffer.from(file.data), 'application/octet-stream');
+  }
   async function saveFile(req, res) {
-    const data = await readBody(req, MAX_FILE), json = (status, d) => send(res, status, JSON.stringify(d), 'application/json; charset=utf-8');
-    const header = k => { try { return decodeURIComponent(req.headers[k] || '').normalize('NFC').trim(); } catch { return ''; } };
-    const folder = header('x-mappe'), name = header('x-navn'), bad = s => !s || s.length > 200 || /[\x00-\x1f\\]/.test(s);
+    const data = await readBody(req, MAX_FILE), json = (status, d) => sendJson(res, status, d);
+    const folder = header(req, 'x-mappe'), name = header(req, 'x-navn'), bad = s => !s || s.length > 200 || /[\x00-\x1f\\]/.test(s);
     if (bad(folder) || bad(name) || name.includes('/') || !FILTYPER.test(name)) return json(400, { feil: 'Filnavnet eller filtypen kan ikke brukes.' });
     if (!data.length) return json(400, { feil: 'Filen er tom.' });
     const others = get('SELECT COALESCE(SUM(LENGTH(data)), 0) AS n FROM timesheets WHERE NOT (folder = ? AND name = ?)', folder, name).n;
@@ -271,7 +300,7 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     json(200, { ok: true });
   }
   async function timesheets(req, res, me, url, post) {
-    if (me.role !== 'admin') return send(res, 403, html('Ingen tilgang', `${topBar(me)}<main class="page"><h1>Bare administrator har tilgang hit</h1></main>`));
+    if (me.role !== 'admin') return denied(res, me);
     if (post && url === '/timelister/fil') return saveFile(req, res);
     res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
     if (post && url === '/timelister/slett') {
@@ -280,21 +309,56 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
       return send(res, n ? 200 : 404, timesheetPage(me, listFiles(), n ? { ok: `${n} ${n === 1 ? 'fil' : 'filer'} er slettet.` } : { error: 'Fant ikke filen.' }));
     }
     const id = url.match(/^\/timelister\/fil\/(\d{1,15})$/)?.[1], file = !post && id && get('SELECT name, data FROM timesheets WHERE id = ?', Number(id));
-    if (file) {
-      res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.name).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())}`);
-      return send(res, 200, Buffer.from(file.data), 'application/octet-stream');
-    }
+    if (file) return download(res, file);
     if (url === '/timelister' && !post) return send(res, 200, timesheetPage(me, listFiles()));
     send(res, 404, timesheetPage(me, listFiles(), { error: 'Fant ikke filen.' }));
   }
 
+  // DDD-filer: mappen leses ut av selve filen, aldri av filnavnet.
+  const listDdd = () => all('SELECT id, kind, folder, name, saved FROM ddd_files ORDER BY folder COLLATE NOCASE, folder, name COLLATE NOCASE, id');
+  async function saveDdd(req, res) {
+    const data = await readBody(req, MAX_FILE), name = header(req, 'x-navn'), json = (status, d) => sendJson(res, status, d);
+    if (!name || name.length > 200 || /[\x00-\x1f\\/]/.test(name) || !DDDTYPER.test(name)) return json(400, { feil: 'Filnavnet eller filtypen kan ikke brukes.' });
+    let parsed;
+    try { parsed = DDD.parse(new Uint8Array(data)); } catch { return json(400, { feil: 'Filen kunne ikke leses. Den kan være skadet, eller ikke være en DDD-fil.' }); }
+    const folder = Mapper.folderFor(parsed), hash = sha(data);
+    if (!folder) return json(400, { feil: 'Filen mangler navn på fører eller registreringsnummer.' });
+    const old = get('SELECT folder FROM ddd_files WHERE hash = ?', hash);
+    if (old) return json(200, { mappe: old.folder, ny: false });
+    if (get('SELECT COALESCE(SUM(LENGTH(data)), 0) AS n FROM ddd_files').n + data.length > MAX_FILES_TOTAL) return json(413, { feil: 'Det er ikke plass til flere filer. Slett noen gamle først.' });
+    run('INSERT INTO ddd_files (kind, folder, name, saved, hash, data) VALUES (?, ?, ?, ?, ?, ?)', parsed.kind, folder, name, now(), hash, data);
+    json(200, { mappe: folder, ny: true });
+  }
+  async function dddFiles(req, res, me, url, post) {
+    if (me.role !== 'admin') return denied(res, me);
+    if (post && url === '/ddd/fil') return saveDdd(req, res);
+    const id = Number(url.match(/^\/ddd\/(?:fil|sjekk)\/(\d{1,15})$/)?.[1]) || 0;
+    const file = !post && id && get('SELECT kind, folder, name, data FROM ddd_files WHERE id = ?', id);
+    if (file && url.startsWith('/ddd/fil/')) return download(res, file);
+    if (file) return sendProgram(res, me, all('SELECT name, data FROM ddd_files WHERE kind = ? AND folder = ? ORDER BY name, id', file.kind, file.folder));
+    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+    if (post && url === '/ddd/slett') {
+      const f = await readForm(req);
+      const n = f.has('id') ? run('DELETE FROM ddd_files WHERE id = ?', Number(f.get('id')) || 0).changes : run('DELETE FROM ddd_files WHERE folder = ?', f.get('mappe') || '').changes;
+      return send(res, n ? 200 : 404, dddPage(me, listDdd(), n ? { ok: `${count(n)} er slettet.` } : { error: 'Fant ikke filen.' }));
+    }
+    if (url === '/ddd/mapper' && !post) return send(res, 200, dddPage(me, listDdd()));
+    send(res, 404, dddPage(me, listDdd(), { error: 'Fant ikke filen.' }));
+  }
+  function sendProgram(res, me, files) {
+    res.setHeader('Content-Security-Policy', "frame-ancestors 'none'"); // programmet har sin egen, strengere regel i siden
+    const stored = files ? `<script type="application/json" id="lagret">${JSON.stringify(files.map(f => ({ navn: f.name, data: Buffer.from(f.data).toString('base64') }))).replace(/</g, '\\u003c')}</script>` : '';
+    send(res, 200, program.replace('<body>', () => '<body>' + bar(me) + stored));
+  }
+
   const css = CSS.trim();
   const timesheetJs = fs.readFileSync(path.join(__dirname, 'timelister.js'), 'utf8');
+  const dddJs = fs.readFileSync(path.join(__dirname, 'dddmapper.js'), 'utf8');
   const priceJs = fs.readFileSync(path.join(__dirname, 'pris.js'), 'utf8');
   const program = fs.readFileSync(programFile, 'utf8');
   if (!program.includes('<body>')) throw new Error('Fant ikke <body> i programmet.');
   const bar = u => `<nav class="no-print" style="display:flex;flex-wrap:wrap;gap:4px 18px;padding:8px 20px;font-size:14px;background:#fff;color:#191919;border-bottom:1px solid #dfe3e8"><strong style="margin-right:auto">AK Transport</strong><a style="color:#1c5fb0" href="/">Startside</a>${
-    u.role === 'admin' ? '<a style="color:#1c5fb0" href="/brukere">Brukere</a>' : ''}<a style="color:#1c5fb0" href="/konto">Min konto og logg ut</a></nav>`;
+    u.role === 'admin' ? '<a style="color:#1c5fb0" href="/ddd/mapper">DDD-mapper</a><a style="color:#1c5fb0" href="/brukere">Brukere</a>' : ''}<a style="color:#1c5fb0" href="/konto">Min konto og logg ut</a></nav>`;
 
   const perEmail = limiter(MAX_PER_EMAIL, now), perIp = limiter(MAX_PER_IP, now);
   const dummy = await hashPassword(crypto.randomBytes(16).toString('hex'));
@@ -457,10 +521,9 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     if (url === '/konto') return post ? changePassword(req, res, me) : send(res, 200, accountPage(me));
     if (me.must_change) return go(res, '/konto');
     if (url === '/' && !post) return send(res, 200, homePage(me));
-    if (url === '/ddd' && !post) {
-      res.setHeader('Content-Security-Policy', "frame-ancestors 'none'"); // programmet har sin egen, strengere regel i siden
-      return send(res, 200, program.replace('<body>', () => '<body>' + bar(me)));
-    }
+    if (url === '/ddd' && !post) return sendProgram(res, me);
+    if (url === '/dddmapper.js' && !post) return send(res, 200, dddJs, 'text/javascript; charset=utf-8');
+    if (url.startsWith('/ddd/')) return dddFiles(req, res, me, url, post);
     if (url === '/pris.js' && !post) return send(res, 200, priceJs, 'text/javascript; charset=utf-8');
     if (url === '/prising/rute' && post) return route(req, res);
     if (url === '/prising/bommer' && !post) return sendTolls(res);

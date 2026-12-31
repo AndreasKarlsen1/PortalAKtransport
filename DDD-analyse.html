@@ -32,7 +32,7 @@ button { cursor: pointer; } button:hover { border-color: var(--ink2); }
 :focus-visible { outline: 2px solid var(--D); outline-offset: 2px; }
 main { max-width: 1240px; margin: 0 auto; padding: 20px 24px 60px; }
 section { background: var(--surface); border: 1px solid var(--grid); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
-#mapper ul { margin: 8px 0 0; padding-left: 20px; } #mapper .actions { margin-top: 12px; } #mapper .msg { margin: 10px 0 0; }
+
 .drop { text-align: center; padding: 56px 16px; border: 2px dashed var(--axis); }
 .drop h2 { font-size: 22px; } .drop .actions { justify-content: center; margin: 22px 0; } .drop button { padding: 10px 22px; }
 body.dragging main { outline: 3px solid var(--D); outline-offset: -3px; }
@@ -118,7 +118,6 @@ details.more > summary { cursor: pointer; font-weight: 600; } details.more[open]
     <div class="actions"><button id="start" class="primary">Velg filer</button><button id="demo">Se et eksempel</button></div>
     <p class="muted">Du kan også dra filene hit. Velger du flere filer fra samme fører, slås de sammen.<br>Filene blir på denne maskinen og lastes ikke opp.</p>
   </section>
-  <section id="mapper" class="no-print" hidden></section>
   <div id="report" hidden></div>
 </main>
 <div id="tip" role="tooltip" hidden></div>
@@ -1141,79 +1140,6 @@ details.more > summary { cursor: pointer; font-weight: 600; } details.more[open]
 })(typeof window !== 'undefined' ? window : globalThis);
 </script>
 <script>
-/* Legger DDD-filer i mapper på PC-en: førerkort etter førerens navn, bilfiler etter
- * registreringsnummer. Skriver aldri over, flytter eller sletter filer som ligger der. */
-(function (root) {
-  'use strict';
-  const key = s => s.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-  const clean = s => s.replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').replace(/^[. ]+|[. ]+$/g, '');
-  const title = s => s.toLowerCase().replace(/(^|[\s\-'])(\p{L})/gu, (m, a, b) => a + b.toUpperCase());
-
-  /* Mappenavnet filen hører til, eller null når filen mangler navn eller nummer. */
-  function folderFor(parsed) {
-    if (parsed.kind === 'card') {
-      const d = parsed.drivers[0] || {};
-      return title(clean(`${d.firstNames || ''} ${d.surname || ''}`)) || null;
-    }
-    const n = clean(((parsed.vehicle && parsed.vehicle.reg && parsed.vehicle.reg.number) || '').toUpperCase());
-    return key(n) ? n.replace(/^([A-ZÆØÅ]{2})\s*(\d{4,5})$/, '$1 $2') : null;
-  }
-
-  const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
-
-  /* Svarer { folder, added }. added er false når samme innhold ligger der fra før. */
-  async function save(dir, folder, name, bytes) {
-    if (key(dir.name || '') === key(folder)) throw new Error(`Du har valgt mappen «${dir.name}». Velg mappen som inneholder alle fører- og bilmappene.`);
-    let sub = null;
-    for await (const h of dir.values()) if (h.kind === 'directory' && key(h.name) === key(folder) && (!sub || h.name === folder)) sub = h;
-    if (!sub) sub = await dir.getDirectoryHandle(folder, { create: true });
-    const taken = new Set();
-    for await (const h of sub.values()) {
-      taken.add(h.name.toLowerCase());
-      if (h.kind !== 'file') continue;
-      const f = await h.getFile();
-      if (f.size === bytes.length && same(new Uint8Array(await f.arrayBuffer()), bytes)) return { folder: sub.name, added: false };
-    }
-    const dot = name.lastIndexOf('.'), stem = dot > 0 ? name.slice(0, dot) : name, ext = dot > 0 ? name.slice(dot) : '';
-    let free = name;
-    for (let i = 2; taken.has(free.toLowerCase()); i++) free = `${stem} (${i})${ext}`;
-    const file = await sub.getFileHandle(free, { create: true });
-    try {
-      const w = await file.createWritable();
-      await w.write(bytes); await w.close();
-      if ((await file.getFile()).size !== bytes.length) throw new Error('Filen ble ikke lagret riktig.');
-    } catch (e) { await sub.removeEntry(free).catch(() => {}); throw e; } // bare filen vi nettopp laget
-    return { folder: sub.name, added: true };
-  }
-
-  /* Hovedmappen har undermapper. Ligger det DDD-filer rett i den og ingen mapper, er det en fører- eller bilmappe. */
-  async function isSingle(dir) {
-    let files = 0;
-    for await (const h of dir.values()) { if (h.kind === 'directory') return false; if (/\.(ddd|tgd|c1b|v1b|esm)$/i.test(h.name)) files++; }
-    return files > 0;
-  }
-
-  /* Husker valgt mappe i nettleseren. */
-  function store(mode, fn) {
-    return new Promise((ok, fail) => {
-      const open = indexedDB.open('ddd-mapper', 1);
-      open.onupgradeneeded = () => open.result.createObjectStore('valg');
-      open.onerror = () => fail(open.error);
-      open.onsuccess = () => {
-        const db = open.result, tx = db.transaction('valg', mode), q = fn(tx.objectStore('valg'));
-        tx.oncomplete = () => { db.close(); ok(q.result); };
-        tx.onerror = tx.onabort = () => { db.close(); fail(tx.error); };
-      };
-    });
-  }
-  const recall = () => store('readonly', s => s.get('mappe')).catch(() => null);
-  const remember = dir => store('readwrite', s => s.put(dir, 'mappe')).catch(() => {});
-  const forget = () => store('readwrite', s => s.delete('mappe')).catch(() => {});
-
-  root.Mapper = { folderFor, save, isSingle, recall, remember, forget, supported: () => typeof root.showDirectoryPicker === 'function' };
-})(typeof window !== 'undefined' ? window : globalThis);
-</script>
-<script>
 (function () {
   'use strict';
   const $ = id => document.getElementById(id);
@@ -1225,7 +1151,7 @@ details.more > summary { cursor: pointer; font-weight: 600; } details.more[open]
   const COND = { 1: 'Ute av virkeområdet: start', 2: 'Ute av virkeområdet: slutt', 3: 'Ferge/tog: start', 4: 'Ferge/tog: slutt' };
   const EVENTS = { 1: 'Ugyldig kort satt inn', 2: 'Kortkonflikt', 3: 'Tidsoverlapping', 4: 'Kjøring uten gyldig kort', 5: 'Kort satt inn under kjøring', 6: 'Forrige kortøkt ikke riktig avsluttet', 7: 'Fartsoverskridelse', 8: 'Strømbrudd', 9: 'Feil i bevegelsesdata', 10: 'Bevegelseskonflikt', 11: 'Tidskonflikt', 12: 'Kommunikasjonsfeil' };
 
-  let drivers = new Map(), selected = null, period = 'alt', range = { from: '', to: '' }, current = null, isDemo = false;
+  let drivers = new Map(), selected = null, period = 'alt', range = { from: '', to: '' }, current = null, isDemo = false, stored = false;
   let show = 'alle', onlyHits = false, openSettings = false, allWeeks = false, allDays = false, allFerries = false, withYear = false;
   const { tid, dogn, forklar } = Tekst;
   const ORDER = ['MSI', 'VSI', 'SI', 'MI', 'OBS'];
@@ -1260,67 +1186,28 @@ details.more > summary { cursor: pointer; font-weight: 600; } details.more[open]
 
   async function openFiles(files) {
     files = [...files];
-    if (!files.length) return;
+    if (!files.length || stored) return;
     if (isDemo) reset();
     $('messages').textContent = '';
     for (const f of files) {
-      try {
-        const bytes = new Uint8Array(await f.arrayBuffer()), folder = Mapper.folderFor(take(bytes, f.name));
-        if (folder) waiting.push({ name: f.name, bytes, folder });
-        else if (Mapper.supported() && dir) message(`${f.name}: mangler navn eller registreringsnummer og blir ikke lagt i en mappe.`);
-      }
+      try { take(new Uint8Array(await f.arrayBuffer()), f.name); }
       catch (e) { message(`${f.name}: kunne ikke leses. ${e.message}`, true); }
     }
     render();
-    fileAway(false);
   }
 
-  /* Mapper på PC-en. Nye filer legges rett inn når nettleseren alt har tilgang, ellers etter ett trykk. */
-  let dir = null, allowed = false, waiting = [], filed = new Map(), folderError = '', working = Promise.resolve();
-  function fileAway(ask) { working = working.then(() => fileNow(ask)).catch(e => { folderError = e.message; }).then(folderHtml); return working; }
-  async function fileNow(ask) {
-    if (!dir) return;
-    const mode = { mode: 'readwrite' };
-    allowed = await dir.queryPermission(mode) === 'granted' || (ask && await dir.requestPermission(mode) === 'granted');
-    if (!allowed) { if (ask) folderError = 'Nettleseren fikk ikke ja til å lagre i mappen. Trykk på knappen igjen og svar ja.'; return; }
-    folderError = '';
-    if (await Mapper.isSingle(dir)) { const n = dir.name; dir = null; await Mapper.forget(); throw new Error(`«${n}» ser ut til å være mappen til én fører eller bil. Velg hovedmappen som alle mappene ligger i.`); }
-    while (waiting.length) {
-      const f = waiting[0];
-      let r;
-      try { r = await Mapper.save(dir, f.folder, f.name, f.bytes); }
-      catch (e) { throw e.name === 'NotFoundError' ? new Error(`Finner ikke mappen «${dir.name}». Er den flyttet eller har fått nytt navn, må du velge den på nytt.`) : e; }
-      waiting.shift();
-      const c = filed.get(r.folder) || { added: 0, old: 0 };
-      c[r.added ? 'added' : 'old']++; filed.set(r.folder, c);
+  /* Portalen legger filene fra valgt mappe rett i siden. */
+  function openStored() {
+    const e = $('lagret');
+    if (!e) return;
+    for (const f of JSON.parse(e.textContent)) {
+      try { take(Uint8Array.from(atob(f.data), c => c.charCodeAt(0)), f.navn); }
+      catch (err) { message(`${f.navn}: kunne ikke leses. ${err.message}`, true); }
     }
+    stored = true;
+    $('empty').remove();
+    render();
   }
-  async function pickFolder() {
-    let d;
-    try { d = await window.showDirectoryPicker({ id: 'ddd', mode: 'readwrite', startIn: 'desktop' }); }
-    catch (e) { folderError = e.name === 'AbortError' ? 'Ingen mappe ble valgt. Du kan i stedet dra hovedmappen fra skrivebordet og slippe den her på siden.' : e.message; folderHtml(); return; }
-    useFolder(d, true);
-  }
-  async function useFolder(d, ask) {
-    dir = d; allowed = false; folderError = ''; await Mapper.remember(d); return fileAway(ask);
-  }
-  function folderHtml() {
-    const e = $('mapper'), n = waiting.length, files = c => (c === 1 ? '1 fil' : c + ' filer');
-    e.hidden = !Mapper.supported();
-    const list = [...filed].map(([k, c]) => `<li><b>${esc(k)}</b>: ${[c.added ? files(c.added) + ' lagt inn' : '', c.old ? files(c.old) + ' lå der fra før' : ''].filter(Boolean).join(', ')}</li>`).join('');
-    e.innerHTML = `<h2>Mapper på PC-en</h2>${dir
-      ? `<p>${!allowed ? `Mappen «${esc(dir.name)}» er valgt. Nettleseren må få ja før filene kan legges der.` : n ? `${files(n)} er ikke lagt i mappene ennå.` : `Klar. Nye filer legges i «${esc(dir.name)}».`}</p>`
-      : '<p>Programmet kan legge filene i riktig mappe for deg: førerkort etter navn, bilfiler etter registreringsnummer.</p><p><b>Dra hovedmappen fra skrivebordet og slipp den her på siden</b>, eller trykk Velg mappe.</p>'}
-      ${list ? `<ul>${list}</ul>` : ''}${folderError ? `<p class="msg bad">${esc(folderError)}</p>` : ''}
-      <div class="actions">${dir ? `${!allowed || n ? `<button class="primary" data-folder="save">${allowed ? 'Legg filene i mappene' : 'Gi tilgang til mappen'}</button>` : ''}<button data-folder="pick">Bytt mappe</button><button data-folder="off">Slå av</button>` : '<button data-folder="pick">Velg mappe</button>'}</div>`;
-  }
-  $('mapper').onclick = e => {
-    const what = e.target.dataset.folder;
-    if (what === 'pick') pickFolder();
-    else if (what === 'save') fileAway(true);
-    else if (what === 'off') { dir = null; folderError = ''; Mapper.forget(); folderHtml(); }
-  };
-  if (Mapper.supported()) Mapper.recall().then(d => { if (d && !dir) dir = d; fileAway(false); });
 
   function take(bytes, name) {
     const p = DDD.parse(bytes);
@@ -1342,8 +1229,10 @@ details.more > summary { cursor: pointer; font-weight: 600; } details.more[open]
 
   function render() {
     const has = drivers.size > 0;
-    $('empty').hidden = has; $('report').hidden = !has;
-    for (const id of ['pick', 'csv', 'print', 'clear']) $(id).hidden = !has;
+    if (!stored) $('empty').hidden = has;
+    $('report').hidden = !has;
+    for (const id of ['csv', 'print']) $(id).hidden = !has;
+    for (const id of ['pick', 'clear']) $(id).hidden = !has || stored;
     if (!has) { current = null; return; }
     const d = drivers.get(selected);
     const res = Regler.analyze(DDD.timeline(d), d.conditions, options);
@@ -1518,7 +1407,7 @@ details.more > summary { cursor: pointer; font-weight: 600; } details.more[open]
   $('pick').onclick = $('start').onclick = () => $('file').click();
   $('file').onchange = e => { openFiles(e.target.files).then(() => { e.target.value = ''; }); };
   $('demo').onclick = () => { reset(); take(Demo.demoFile(), 'Eksempel'); isDemo = true; render(); };
-  $('clear').onclick = () => { reset(); waiting = []; filed = new Map(); folderError = ''; render(); folderHtml(); };
+  $('clear').onclick = () => { reset(); render(); };
   $('csv').onclick = exportCsv;
   $('print').onclick = () => window.print();
   addEventListener('beforeprint', () => document.querySelectorAll('[data-print]:not([open])').forEach(e => { e.open = true; e.dataset.print = 'lukk'; }));
@@ -1528,20 +1417,7 @@ details.more > summary { cursor: pointer; font-weight: 600; } details.more[open]
   addEventListener('dragenter', e => { e.preventDefault(); depth++; document.body.classList.add('dragging'); });
   addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; document.body.classList.remove('dragging'); } });
   addEventListener('dragover', e => e.preventDefault());
-  addEventListener('drop', e => { e.preventDefault(); depth = 0; document.body.classList.remove('dragging'); dropped(e.dataTransfer); });
-  /* En mappe som slippes på siden, blir hovedmappen. Filer åpnes som vanlig. */
-  async function dropped(data) {
-    const items = [...(data.items || [])].filter(i => i.kind === 'file'), folders = items.filter(i => { const x = i.webkitGetAsEntry && i.webkitGetAsEntry(); return x && x.isDirectory; });
-    if (!folders.length) return openFiles(data.files);
-    const files = items.filter(i => !folders.includes(i)).map(i => i.getAsFile()).filter(Boolean); // må hentes før første await
-    const handle = Mapper.supported() && folders[0].getAsFileSystemHandle ? folders[0].getAsFileSystemHandle() : null;
-    if (files.length) openFiles(files);
-    if (!handle) { message('Mapper kan bare brukes i Edge og Chrome på PC. Velg filene i stedet.', true); return; }
-    try { const d = await handle; if (d) await useFolder(d, false); }
-    catch (e) { folderError = e.message; folderHtml(); }
-    $('mapper').scrollIntoView({ block: 'center' });
-  }
-
+  addEventListener('drop', e => { e.preventDefault(); depth = 0; document.body.classList.remove('dragging'); openFiles(e.dataTransfer.files); });
   $('report').addEventListener('change', e => {
     const t = e.target;
     if (t.dataset.opt) options[t.dataset.opt] = t.checked;
@@ -1580,6 +1456,8 @@ details.more > summary { cursor: pointer; font-weight: 600; } details.more[open]
     tip.style.left = Math.min(e.clientX + 12, innerWidth - tip.offsetWidth - 8) + 'px';
     tip.style.top = Math.max(8, e.clientY - tip.offsetHeight - 12) + 'px';
   });
+
+  openStored();
 })();
 </script>
 </body>

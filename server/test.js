@@ -6,6 +6,9 @@ const fs = require('node:fs'), os = require('node:os'), path = require('node:pat
 const { createApp } = require('./server.js');
 const { regnPris, regnVarebil, regnBom, sokBom } = require('./pris.js');
 const { sorterFiler } = require('./timelister.js');
+const { oppsummer } = require('./dddmapper.js');
+require('../kilde/js/demo.js');
+const { Demo } = globalThis;
 
 const ADMIN = 'sjef@eksempel.no', PW = 'bare-for-testing-1';
 const programFile = [path.join(__dirname, 'program.html'), path.join(__dirname, '..', 'DDD-analyse.html')].find(fs.existsSync);
@@ -95,7 +98,7 @@ test('starter ikke uten eierens e-postadresse', async () => {
 });
 
 test('uten innlogging vises ikke programmet', async () => {
-  for (const url of ['/', '/ddd', '/prising', '/prising/varebil', '/prising/bommer', '/pris.js', '/timelister', '/timelister.js', '/timelister/fil/1', '/konto', '/brukere', '/index.html', '/program.html', '/server.js', '/brukere.db', '/../server.js']) {
+  for (const url of ['/', '/ddd', '/ddd/mapper', '/ddd/fil/1', '/ddd/sjekk/1', '/dddmapper.js', '/prising', '/prising/varebil', '/prising/bommer', '/pris.js', '/timelister', '/timelister.js', '/timelister/fil/1', '/konto', '/brukere', '/index.html', '/program.html', '/server.js', '/brukere.db', '/../server.js']) {
     const r = await call('GET', url);
     assert.equal(r.status, 303, url); assert.equal(r.to, '/logg-inn'); assert.equal(r.text, '');
   }
@@ -109,7 +112,7 @@ test('administrator kommer inn og ser programmet', async () => {
   const c = r.headers['set-cookie'][0];
   for (const x of ['__Host-', 'HttpOnly', 'Secure', 'SameSite=Lax']) assert.ok(c.includes(x), x);
   const hjem = await call('GET', '/', { cookie: r.cookie });
-  assert.equal(hjem.status, 200); assert.match(hjem.text, /href="\/ddd"/); assert.match(hjem.text, /href="\/prising"/);
+  assert.equal(hjem.status, 200); assert.match(hjem.text, /href="\/ddd\/mapper"/); assert.match(hjem.text, /href="\/prising"/);
   const p = await call('GET', '/ddd', { cookie: r.cookie });
   assert.equal(p.status, 200); assert.match(p.text, /<h1>Kjøre- og hviletid<\/h1>/); assert.match(p.text, /href="\/brukere"/);
   assert.equal(p.headers['cache-control'], 'no-store');
@@ -350,6 +353,52 @@ test('mappevalget hopper over låsefiler og andre filtyper', () => {
   const f = p => ({ name: p.split('/').at(-1), webkitRelativePath: p }), { med, hoppet } = sorterFiler([f('A/1.xlsx'), f('A/B/2.XLSX'), f('A/~$1.xlsx'), f('A/desktop.ini'), { name: 'løs.pdf' }]);
   assert.deepEqual(med.map(m => [m.mappe, m.navn]), [['A', '1.xlsx'], ['A/B', '2.XLSX'], ['Timelister', 'løs.pdf']]);
   assert.deepEqual(hoppet, ['~$1.xlsx', 'desktop.ini']);
+});
+
+test('DDD-mapper: filen legges i riktig mappe, og bare administrator ser den', async () => {
+  const admin = (await login(ADMIN, PW)).cookie, bruker = await activeUser(admin, 'Ddd', 'ddd@eksempel.no', 'ddd-sitt-passord');
+  const kort = (first, surname, start = 29_000_160) => Buffer.from(Demo.cardFile(Demo.shifts([{ start, plan: [['W', 30], ['D', 120], ['W', 30]] }]), { first, surname }));
+  // Bilfil med bare oversikt: sertifikater, VIN, nummer, tid og tomme lister.
+  const w = new Demo.Writer().u8(0x76).u8(1).fill(388).ascii('DEMO0000000000001', 17).u8(0x25).text('AB12345', 14).time(29_000_160).fill(67).u8(0).u8(0).fill(128), bil = Buffer.from(w.bytes());
+  const last = (navn, data, cookie = admin, headers = {}) => call('POST', '/ddd/fil', { cookie, data, headers: { 'x-navn': encodeURIComponent(navn), ...headers } });
+  const side = async () => (await call('GET', '/ddd/mapper', { cookie: admin })).text;
+  assert.match(await side(), /Ingen DDD-filer/);
+  const a = kort('OLA', 'NORDMANN'), svar = async (...x) => { const r = await last(...x); assert.equal(r.status, 200, r.text); return JSON.parse(r.text); };
+  assert.deepEqual(await svar('a.DDD', a), { mappe: 'Ola Nordmann', ny: true });
+  assert.deepEqual(await svar('annet navn.ddd', a), { mappe: 'Ola Nordmann', ny: false }, 'samme innhold lagres ikke to ganger');
+  assert.deepEqual(await svar('</script><b>.DDD', kort('OLA', 'NORDMANN', 29_010_240)), { mappe: 'Ola Nordmann', ny: true });
+  assert.deepEqual(await svar('k.DDD', kort('KARI', 'NORDMANN')), { mappe: 'Kari Nordmann', ny: true });
+  assert.deepEqual(await svar('bil.DDD', bil), { mappe: 'AB 12345', ny: true });
+  const s = await side();
+  assert.match(s, /Ola Nordmann \(2 filer\)/); assert.match(s, /Kari Nordmann \(1 fil\)/); assert.match(s, /AB 12345 \(1 fil\)/); assert.ok(!s.includes('<b>'));
+  assert.ok(s.indexOf('Førere') < s.indexOf('Ola Nordmann') && s.indexOf('Ola Nordmann') < s.indexOf('>Biler<') && s.indexOf('>Biler<') < s.indexOf('AB 12345'));
+  // Sjekk åpner programmet med alle filene i mappen, og ingen andre.
+  const mappe = s.split('<details').find(x => x.includes('Ola Nordmann (')), sjekk = mappe.match(/\/ddd\/sjekk\/\d+/)[0], fil = mappe.match(/href="(\/ddd\/fil\/\d+)">a\.DDD/)[1];
+  const p = await call('GET', sjekk, { cookie: admin }), lagret = JSON.parse(p.text.match(/id="lagret">([^<]*)<\/script>/)[1]);
+  assert.equal(p.status, 200); assert.ok(p.text.includes("connect-src 'none'"));
+  assert.deepEqual(lagret.map(x => x.navn).sort(), ['</script><b>.DDD', 'a.DDD']);
+  assert.deepEqual(Buffer.from(lagret.find(x => x.navn === 'a.DDD').data, 'base64'), a);
+  assert.deepEqual((await call('GET', fil, { cookie: admin })).raw, a, 'filen er uendret');
+  assert.doesNotMatch((await call('GET', '/ddd', { cookie: admin })).text, /id="lagret">/);
+  for (const [n, d] of [['a.exe', a], ['', a], ['../a.DDD', a], ['a\nb.DDD', a], ['x.DDD', Buffer.from('dette er ikke en DDD-fil')], ['tom.DDD', Buffer.alloc(0)], ['uten navn.DDD', kort(' ', ' ')]]) assert.equal((await last(n, d)).status, 400, n);
+  assert.equal((await last('a.DDD', Buffer.alloc(5_000_001))).status, 413);
+  assert.equal((await last('b.DDD', a, admin, { 'sec-fetch-site': 'cross-site' })).status, 403);
+  // Vanlige brukere kan bare sjekke egne filer uten lagring.
+  assert.equal((await last('b.DDD', a, bruker)).status, 403);
+  for (const url of ['/ddd/mapper', sjekk, fil]) { const r = await call('GET', url, { cookie: bruker }); assert.equal(r.status, 403, url); assert.ok(!r.text.includes('Nordmann')); }
+  assert.doesNotMatch((await call('GET', '/', { cookie: bruker })).text, /ddd\/mapper/); assert.equal((await call('GET', '/ddd', { cookie: bruker })).status, 200);
+  const slett = (form, cookie = admin) => call('POST', '/ddd/slett', { cookie, form });
+  assert.equal((await slett({ mappe: 'Ola Nordmann' }, bruker)).status, 403);
+  await stop(); await start();
+  assert.match(await side(), /Ola Nordmann \(2 filer\)/, 'ligger der etter omstart');
+  assert.equal((await slett({ id: fil.split('/').at(-1) })).status, 200); assert.equal((await call('GET', fil, { cookie: admin })).status, 404); assert.equal((await slett({})).status, 404);
+  assert.equal((await slett({ mappe: 'Ola Nordmann' })).status, 200);
+  const etter = await side(); assert.ok(!etter.includes('Ola Nordmann')); assert.match(etter, /Kari Nordmann \(1 fil\)/); assert.match(etter, /AB 12345/);
+});
+
+test('opplastingen forteller hvor filene havnet', () => {
+  assert.deepEqual(oppsummer([{ navn: 'a', mappe: 'Ola', ny: true }, { navn: 'b', mappe: 'Ola', ny: true }, { navn: 'c', mappe: 'Ola', ny: false }, { navn: 'd', feil: 'Ødelagt.' }]),
+    ['Ola: 2 filer lagt inn', 'Ola: 1 fil lå der fra før', 'd: Ødelagt.']);
 });
 
 test('skjemaer fra andre nettsteder avvises', async () => {

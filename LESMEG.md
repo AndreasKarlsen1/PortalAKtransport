@@ -23,7 +23,6 @@ Kortdata går foran kjøretøydata. Kjøretøydata fyller bare hull. Digitale si
 
 ## Tolkninger
 - Tid uten registrering regnes som hvile. Dette kan slås av, og da regnes den ikke som hvile.
-- I Edge og Chrome på PC kan filene legges i mapper: førerkort etter navn, bilfiler etter registreringsnummer. Velg mappen som inneholder alle fører- og bilmappene. Filer som ligger der, blir aldri skrevet over, flyttet eller slettet.
 - Fergeturer vises med tid, hva som er registrert om bord og om avbrutt hvil er godtatt. Bare turer føreren har registrert i fartsskriveren, vises.
 - Mangler det registreringer i 14 døgn eller mer, varsles det om at perioden ikke er kontrollert. Bruddene regnes likt som før.
 - En hvil på 7–9 timer avslutter den daglige kjøreperioden, men gir brudd på døgnhvilen. Kortere hvil gjør at kjøringen summeres videre.
@@ -42,7 +41,7 @@ Kildekoden ligger i `kilde/`. Reglene er i `js/regler.js`, og forklaringene bruk
 
 ## Nettportalen
 
-`server/server.js` er innloggingen foran programmet. Den bruker bare det som følger med Node, og lagrer brukere og økter i én SQLite-fil. DDD-filer sendes aldri til serveren.
+`server/server.js` er innloggingen foran programmet. Den bruker bare det som følger med Node, og lagrer alt i én SQLite-fil. Administrator kan lagre DDD-filer under `/ddd/mapper`. Portalen leser filen og legger den i mappen til riktig fører (førerkort) eller bil (registreringsnummer). Filer som bare sjekkes under `/ddd`, blir i nettleseren og sendes aldri til serveren.
 
 Railway trenger et volum (brukerlisten ligger der) og variabelen `ADMIN_EPOST`. Første gang åpnes `/oppstart`. Den godtar bare denne adressen sammen med engangskoden som står i Railway-loggen, og stenges når passordet er satt.
 

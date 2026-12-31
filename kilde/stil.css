@@ -24,7 +24,7 @@ button { cursor: pointer; } button:hover { border-color: var(--ink2); }
 :focus-visible { outline: 2px solid var(--D); outline-offset: 2px; }
 main { max-width: 1240px; margin: 0 auto; padding: 20px 24px 60px; }
 section { background: var(--surface); border: 1px solid var(--grid); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
-#mapper ul { margin: 8px 0 0; padding-left: 20px; } #mapper .actions { margin-top: 12px; } #mapper .msg { margin: 10px 0 0; }
+
 .drop { text-align: center; padding: 56px 16px; border: 2px dashed var(--axis); }
 .drop h2 { font-size: 22px; } .drop .actions { justify-content: center; margin: 22px 0; } .drop button { padding: 10px 22px; }
 body.dragging main { outline: 3px solid var(--D); outline-offset: -3px; }
