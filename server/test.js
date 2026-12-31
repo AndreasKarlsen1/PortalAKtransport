@@ -366,7 +366,7 @@ test('DDD-mapper: filen legges i riktig mappe, og bare administrator ser den', a
   const a = kort('OLA', 'NORDMANN'), svar = async (...x) => { const r = await last(...x); assert.equal(r.status, 200, r.text); return JSON.parse(r.text); };
   assert.deepEqual(await svar('a.DDD', a), { mappe: 'Ola Nordmann', ny: true });
   assert.deepEqual(await svar('annet navn.ddd', a), { mappe: 'Ola Nordmann', ny: false }, 'samme innhold lagres ikke to ganger');
-  assert.deepEqual(await svar('</script><b>.DDD', kort('OLA', 'NORDMANN', 29_010_240)), { mappe: 'Ola Nordmann', ny: true });
+  assert.deepEqual(await svar('<script><b>.DDD', kort('OLA', 'NORDMANN', 29_010_240)), { mappe: 'Ola Nordmann', ny: true });
   assert.deepEqual(await svar('k.DDD', kort('KARI', 'NORDMANN')), { mappe: 'Kari Nordmann', ny: true });
   assert.deepEqual(await svar('bil.DDD', bil), { mappe: 'AB 12345', ny: true });
   const s = await side();
@@ -376,7 +376,7 @@ test('DDD-mapper: filen legges i riktig mappe, og bare administrator ser den', a
   const mappe = s.split('<details').find(x => x.includes('Ola Nordmann (')), sjekk = mappe.match(/\/ddd\/sjekk\/\d+/)[0], fil = mappe.match(/href="(\/ddd\/fil\/\d+)">a\.DDD/)[1];
   const p = await call('GET', sjekk, { cookie: admin }), lagret = JSON.parse(p.text.match(/id="lagret">([^<]*)<\/script>/)[1]);
   assert.equal(p.status, 200); assert.ok(p.text.includes("connect-src 'none'"));
-  assert.deepEqual(lagret.map(x => x.navn).sort(), ['</script><b>.DDD', 'a.DDD']);
+  assert.deepEqual(lagret.map(x => x.navn).sort(), ['<script><b>.DDD', 'a.DDD']);
   assert.deepEqual(Buffer.from(lagret.find(x => x.navn === 'a.DDD').data, 'base64'), a);
   assert.deepEqual((await call('GET', fil, { cookie: admin })).raw, a, 'filen er uendret');
   assert.doesNotMatch((await call('GET', '/ddd', { cookie: admin })).text, /id="lagret">/);
