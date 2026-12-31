@@ -605,6 +605,20 @@ test('avregning: godkjennes før beløpene legges på bilene, og kan angres', as
   await send(`${base}/${id}/fjern`); for (const x of [a, b]) await send(`/kostnader/${x}/slett`);
 });
 
+test('avregning: beløp på et tidligere registreringsnummer legges på bilen slik den heter nå', async () => {
+  const admin = (await login(ADMIN, PW)).cookie, bruker = await activeUser(admin, 'Skilt', 'skilt@eksempel.no', 'skilt-sitt-passord'), base = '/regnskap/avregning', ren = r => ({ ...r, text: r.text.replace(/[\u00a0\u202f]/g, ' ') });
+  const send = async (url, form = {}, cookie = admin) => ren(await call('POST', url, { cookie, form })), hent = async url => ren(await call('GET', url, { cookie: admin }));
+  const [a, b] = [(await send('/kostnader/ny', { reg: 'EF 44441' })).to, (await send('/kostnader/ny', { reg: 'EF 44442' })).to].map(x => x.split('/').pop());
+  await call('POST', base + '/fil', { cookie: admin, data: lagAvregning({ nr: '701', dato: '31.03.2033', turer: [['EF44440', 500], ['EF44441', 20], ['EF44442', 7]] }), headers: { 'x-navn': 'a.pdf' } });
+  const id = (await hent(base)).text.match(/<h2>Avregning 701[\s\S]*?avregning\/(\d+)\/godkjenn/)[1]; assert.match((await hent(base)).text, /EF44440<\/td><td>500 kr<\/td><td><span class="off">Ikke i Bilkostnader/);
+  // Nummeret må være gyldig og kan ikke høre til to biler.
+  for (const former of ['!', 'EF 44441', 'EF 44442']) assert.equal((await send(`/kostnader/${a}/tidligere`, { former })).status, 400);
+  assert.equal((await send(`/kostnader/${a}/tidligere`, { former: 'EF44440' }, bruker)).status, 403); assert.match((await send(`/kostnader/${a}/tidligere`, { former: 'ef44440' })).text, /EF 44440 legges nå på EF 44441/); assert.match((await send(`/kostnader/${b}/tidligere`, { former: 'EF 44440' })).text, /hører til EF 44441 fra før/);
+  assert.match((await hent(base)).text, /EF 44441 <span class="muted">\(før EF44440\)<\/span><\/td><td>520 kr/);
+  let r = await send(`${base}/${id}/godkjenn`); assert.match(r.text, /701 er lagt inn på 2 biler/); assert.doesNotMatch(r.text, /Ikke lagt inn/); assert.match((await hent(`/regnskap/${a}?aar=2033`)).text, /name="inn-03"[^>]*value="520"/);
+  await send(`${base}/${id}/angre`); await send(`${base}/${id}/fjern`); assert.match((await send(`/kostnader/${a}/tidligere`, { former: '' })).text, /er fjernet/); for (const x of [a, b]) await send(`/kostnader/${x}/slett`);
+});
+
 test('avregning: hentes fra e-posten med bare lesetilgang, og én gang', async () => {
   const admin = (await login(ADMIN, PW)).cookie, bruker = await activeUser(admin, 'Epost', 'epost@eksempel.no', 'epost-sitt-passord'), base = '/regnskap/avregning';
   const side = async () => (await call('GET', base, { cookie: admin })).text, gjor = (what, form = {}, cookie = admin) => call('POST', `${base}/epost/${what}`, { cookie, form });

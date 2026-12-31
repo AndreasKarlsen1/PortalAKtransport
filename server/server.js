@@ -295,6 +295,7 @@ function truckPage(me, t, common, year, thisMonth, { error = '', ok = '', form =
 <form class="card" method="post" action="/kostnader/${t.id}/maned" autocomplete="off"><h2>Før en måned</h2><p class="muted">Skriv det bilen faktisk brukte. Faste kostnader, lønn og diett hentes fra skjemaet over. Fører du samme måned på nytt, erstattes den.</p><div class="row">
 <div><label for="maned">Måned</label><input id="maned" name="maned" type="month" required max="2100-12" value="${esc(mv('maned', thisMonth))}"></div>${Object.entries(kost.MANED).map(([k, l]) => numField('m-' + k, k, l, mv(k))).join('')}</div><button class="go">Lagre måneden</button></form>
 ${months ? `<div class="wrap"><table><thead><tr><th>Måned</th><th>Km</th><th>Fast</th><th>Diesel</th><th>Dekk og verksted</th><th>Bom og ferge</th><th>Sjåfør</th><th>Sum</th><th>Per km uten sjåfør</th><th>Per km med sjåfør</th><th></th></tr></thead><tbody>${months}</tbody></table></div>` : ''}
+<form class="card" method="post" action="/kostnader/${t.id}/tidligere" autocomplete="off"><h2>Tidligere registreringsnummer</h2><p class="muted">Har bilen skiftet nummer, legges avregninger på det gamle nummeret på denne bilen. La feltet stå tomt hvis den ikke har det.</p><label for="former">Registreringsnummer</label><input id="former" name="former" maxlength="15" value="${esc(t.former)}"><button class="go">Lagre nummeret</button></form>
 <details class="card"><summary>Slett ${esc(t.reg)}</summary><p class="hint">Bilen og ${t.months.length === 1 ? 'den ene måneden' : `alle ${t.months.length} månedene`} som er ført, blir borte, og det samme gjør innkjørte beløp. Det kan ikke angres.</p><form class="drop" method="post" action="/kostnader/${t.id}/slett"><button>Ja, slett bilen</button></form></details></main>`);
 }
 
@@ -335,7 +336,7 @@ function settlementPage(me, waiting, done, trucks, mail, { error = '', ok = '' }
   const act = (s, what, label, cls = '') => `<form method="post" action="/regnskap/avregning/${s.id}/${what}"><button${cls} aria-label="${label} avregning ${esc(s.nr)}">${label}</button></form>`;
   const pending = waiting.map(s => {
     const rows = s.lines.filter(l => l.reg).map(l => { const t = trucks.find(x => regKey(x.reg) === l.reg), before = t?.income[s.month] || 0;
-      return `<tr><td>${esc(t ? t.reg : l.reg)}</td><td>${krOre(l.amount)}</td><td>${t ? !before ? 'Legges inn som innkjørt' : before === l.amount ? 'Står der fra før. Telles bare én gang.' : `<label for="v-${s.id}-${l.reg}">Du har ført ${krOre(before)} fra før</label><select id="v-${s.id}-${l.reg}" name="valg-${l.reg}" required><option value="">Velg</option><option value="erstatt">Bytt til ${krOre(l.amount)}</option><option value="legg">Legg sammen: ${krOre(Math.round((before + l.amount) * 100) / 100)}</option><option value="behold">Behold ${krOre(before)}</option></select>` : '<span class="off">Ikke i Bilkostnader. Tas ikke med.</span>'}</td></tr>`; }).join('');
+      return `<tr><td>${esc(t ? t.reg : l.reg)}${l.was ? ` <span class="muted">(før ${esc(l.was)})</span>` : ''}</td><td>${krOre(l.amount)}</td><td>${t ? !before ? 'Legges inn som innkjørt' : before === l.amount ? 'Står der fra før. Telles bare én gang.' : `<label for="v-${s.id}-${l.reg}">Du har ført ${krOre(before)} fra før</label><select id="v-${s.id}-${l.reg}" name="valg-${l.reg}" required><option value="">Velg</option><option value="erstatt">Bytt til ${krOre(l.amount)}</option><option value="legg">Legg sammen: ${krOre(Math.round((before + l.amount) * 100) / 100)}</option><option value="behold">Behold ${krOre(before)}</option></select>` : '<span class="off">Ikke i Bilkostnader. Tas ikke med.</span>'}</td></tr>`; }).join('');
     const rest = s.lines.find(l => !l.reg);
     return `<section class="card smal"><h2>Avregning ${esc(s.nr)}, ${monthName(s.month).toLowerCase()}</h2><p class="muted"><a href="/regnskap/avregning/${s.id}/fil">${esc(s.name)}</a>. Total ${krOre(s.total)} uten mva.</p>
 <form method="post" action="/regnskap/avregning/${s.id}/godkjenn">${rows ? `<div class="wrap"><table><thead><tr><th>Bil</th><th>Beløp</th><th>${esc(monthName(s.month))}</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}
@@ -399,6 +400,7 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
   const all = (sql, ...a) => db.prepare(sql).all(...a);
   const run = (sql, ...a) => db.prepare(sql).run(...a);
 
+  if (!all('PRAGMA table_info(trucks)').some(c => c.name === 'former')) db.exec("ALTER TABLE trucks ADD COLUMN former TEXT NOT NULL DEFAULT ''");
   if (!all('PRAGMA table_info(settlement_posts)').some(c => c.name === 'added')) db.exec('ALTER TABLE settlement_posts ADD COLUMN added REAL NOT NULL DEFAULT 0');
 
   // Førstegangssiden finnes bare så lenge databasen er tom, og krever koden fra loggen.
@@ -581,7 +583,15 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     if (post && url === '/regnskap/avregning/fil') return saveSettlement(req, res);
     res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
     const trucks = all('SELECT * FROM trucks ORDER BY reg').map(withMonths), COLS = 'SELECT id, nr, month, total, name, approved FROM settlements';
-    const lines = id => all('SELECT reg, amount FROM settlement_lines WHERE settlement_id = ? ORDER BY reg', id);
+    // Beløp på et tidligere registreringsnummer hører til bilen slik den heter nå.
+    const lines = id => {
+      const current = new Map(trucks.filter(t => t.former).map(t => [regKey(t.former), regKey(t.reg)])), sum = new Map();
+      for (const l of all('SELECT reg, amount FROM settlement_lines WHERE settlement_id = ? ORDER BY reg', id)) {
+        const reg = current.get(l.reg) ?? l.reg, x = sum.get(reg) || { reg, amount: 0, was: '' };
+        sum.set(reg, { reg, amount: Math.round((x.amount + l.amount) * 100) / 100, was: reg === l.reg ? x.was : l.reg });
+      }
+      return [...sum.values()];
+    };
     const show = (status, msg) => {
       const list = all(`${COLS} ORDER BY month DESC, nr DESC`).map(s => { const posts = all('SELECT t.reg, p.amount FROM settlement_posts p JOIN trucks t ON t.id = p.truck_id WHERE p.settlement_id = ? ORDER BY t.reg', s.id);
         return { ...s, lines: lines(s.id), posts, left: Math.round((s.total - posts.reduce((n, p) => n + p.amount, 0)) * 100) / 100 }; });
@@ -691,7 +701,7 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
       const r = run('INSERT INTO trucks (reg) VALUES (?) ON CONFLICT (reg) DO NOTHING', reg);
       return go(res, '/kostnader/' + (r.changes ? r.lastInsertRowid : get('SELECT id FROM trucks WHERE reg = ?', reg).id));
     }
-    const [, id, what] = url.match(/^\/kostnader\/(\d{1,15})(?:\/(maned|slett-maned|slett))?$/) || [];
+    const [, id, what] = url.match(/^\/kostnader\/(\d{1,15})(?:\/(maned|slett-maned|slett|tidligere))?$/) || [];
     const find = () => { const t = id && get('SELECT * FROM trucks WHERE id = ?', Number(id)); return t && withMonths(t); };
     const f = post ? await readForm(req) : null, t = find();
     if (!t || (what && !post)) return list(404, { error: 'Fant ikke lastebilen.' });
@@ -699,6 +709,14 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     const wrong = label => `«${label}» må være et tall fra 0 og oppover, for eksempel 18 500,50.`;
     if (!post) return show(200);
     if (what === 'slett') { run('DELETE FROM trucks WHERE id = ?', t.id); return go(res, '/kostnader'); }
+    if (what === 'tidligere') {
+      const raw = (f.get('former') || '').trim(), reg = raw ? kost.lesReg(raw) : '';
+      if (reg === null) return show(400, { error: 'Skriv et gyldig registreringsnummer, for eksempel AB 12345.' });
+      const taken = reg && all('SELECT id, reg, former FROM trucks').find(x => regKey(x.reg) === regKey(reg) || (x.id !== t.id && regKey(x.former) === regKey(reg)));
+      if (taken) return show(400, { error: `${reg} hører til ${taken.reg} fra før.` });
+      run('UPDATE trucks SET former = ? WHERE id = ?', reg, t.id);
+      return show(200, { ok: reg ? `Avregninger på ${reg} legges nå på ${t.reg}.` : 'Det tidligere nummeret er fjernet.' });
+    }
     if (what === 'slett-maned') {
       const n = run('DELETE FROM truck_months WHERE truck_id = ? AND month = ?', t.id, f.get('maned') || '').changes;
       return show(n ? 200 : 404, n ? { ok: 'Måneden er slettet.' } : { error: 'Fant ikke måneden.' });
