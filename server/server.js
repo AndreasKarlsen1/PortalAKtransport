@@ -237,8 +237,6 @@ const monthName = m => { const s = new Intl.DateTimeFormat('nb-NO', { month: 'lo
 const numField = (id, name, label, value) => `<div><label for="${id}">${label}</label><input id="${id}" name="${name}" type="text" inputmode="decimal" autocomplete="off" maxlength="20" value="${esc(value ?? '')}"></div>`;
 const show0 = n => n ? String(n).replace('.', ',') : '';
 
-// Sammenligner en kostnad per km med satsen kunden betaler i Prising.
-const versusRate = (cost, rate) => rate >= cost ? `Det er ${krKm(rate - cost)} til overs per km.` : `Satsen er ${krKm(cost - rate)} for lav per km.`;
 const hasNumbers = t => kost.regnKalkyle(t.data).sumPerKm > 0; // uten kilometer finnes ingen egen kostnad per km
 
 
@@ -257,7 +255,7 @@ ${s.antall ? `<p class="${s.rest < 0 ? 'err' : 'ok'}">${s.rest < 0 ? 'Underskudd
 ${s.antall && s.antall < trucks.length ? `<p class="hint">Summen gjelder ${s.antall} av ${trucks.length} biler. Resten mangler innkjørt beløp eller utgifter.</p>` : ''}</section>`;
 }
 
-function costPage(me, trucks, suggested, common, year, kmRate, profit, { error = '', ok = '', reg = '', km = null, aar = null } = {}) {
+function costPage(me, trucks, suggested, common, year, profit, { error = '', ok = '', reg = '', km = null, aar = null } = {}) {
   const rows = trucks.map(t => {
     const c = kost.regnKalkyle(t.data), last = t.months[0], m = last && kost.regnManed(last);
     return `<tr><td><a href="/kostnader/${t.id}">${esc(t.reg)}</a></td><td>${c.sum ? kr(c.sum) : 'Ikke fylt ut'}</td>${hasNumbers(t) ? `<td>${krKm(c.bilPerKm)}</td><td>${krKm(c.sumPerKm)}</td>` : `<td colspan="2">${common ? krKm(common) + ' (felles)' : '–'}</td>`}<td>${last ? `${monthName(last.month)}: ${kr(m.sum)}` : 'Ingen måneder ført'}</td><td>${last ? krKm(m.sumPerKm) : '–'}</td></tr>`;
@@ -268,18 +266,18 @@ function costPage(me, trucks, suggested, common, year, kmRate, profit, { error =
   return html('Bilkostnader', `${topBar(me)}<main class="page"><h1>Bilkostnader</h1><p class="muted">Hva hver lastebil koster per måned og per kilometer. Alle beløp er uten mva. Bare administrator ser dem.</p>${note('err', error)}${note('ok', ok)}
 <form class="card" method="post" action="/kostnader/km" autocomplete="off"><h2>Felles tall for lastebilene</h2><p class="muted">Kostnaden per km brukes for biler der du ikke har fylt ut kilometer per måned. Kilometer per år brukes til å regne om mellom måned og km.</p>
 ${numField('felles', 'km', 'Kostnad, kr per km', km ?? show0(common))}${numField('aar', 'aar', 'Kilometer per år for hver bil', aar ?? show0(year))}<button class="go">Lagre</button>
-${common ? `<p class="${kmRate >= common ? 'ok' : 'err'}">Kostnaden er ${krKm(common)} per km, og satsen for lastebil i Prising er ${krKm(kmRate)}. ${versusRate(common, kmRate)}</p>${year ? `<p class="hint">Ved ${nok(year)} km i året koster hver bil ${kr(common * year / 12)} per måned med denne kostnaden per km.</p>` : ''}` : ''}</form>
+${common && year ? `<p class="hint">Ved ${nok(year)} km i året koster hver bil ${kr(common * year / 12)} per måned med denne kostnaden per km.</p>` : ''}</form>
 ${trucks.length ? `<div class="wrap"><table><thead><tr><th>Lastebil</th><th>Beregnet per måned</th><th>Per km uten sjåfør</th><th>Per km med sjåfør</th><th>Siste førte måned</th><th>Per km</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}${monthly}${trucks.length ? profitSection(trucks, common, year, profit) : ''}
 <form class="card" method="post" action="/kostnader/ny" autocomplete="off"><h2>Legg til en lastebil</h2><label for="reg">Registreringsnummer</label><input id="reg" name="reg" required maxlength="15" value="${esc(reg)}"${suggested.length ? ' list="biler"' : ''}>
 ${suggested.length ? `<datalist id="biler">${suggested.map(s => `<option value="${esc(s)}">`).join('')}</datalist><p class="hint muted">Fra DDD-mappene dine: ${suggested.map(esc).join(', ')}</p>` : ''}<button class="go">Legg til</button></form></main>`);
 }
 
-function truckPage(me, t, common, year, kmRate, thisMonth, { error = '', ok = '', form = null, monthForm = null } = {}) {
+function truckPage(me, t, common, year, thisMonth, { error = '', ok = '', form = null, monthForm = null } = {}) {
   const v = t.data, c = kost.regnKalkyle(v), row = (l, n, cls = '') => `<dt${cls}>${l}</dt><dd${cls}>${n}</dd>`, big = ' class="big"';
   const inputs = keys => keys.map(k => numField('k-' + k, k, kost.KALKYLE[k], form ? form.get(k) : show0(v[k]))).join('');
-  const diff = c.driftPerKm === null ? null : kmRate - c.driftPerKm;
+
   const shared = common && !hasNumbers(t) ? `<p class="hint">Fyll ut kostnadene og kilometer per måned for å få bilens egen kostnad per km. Til da gjelder den felles kostnaden, ${krKm(common)} per km.</p>` : '';
-  const compare = diff === null || !c.fast && !c.diesel ? '' : `<p class="${diff >= 0 ? 'ok' : 'err'}">Kilometersatsen for lastebil i Prising er ${krKm(kmRate)}. Bilen koster ${krKm(c.driftPerKm)} per km uten sjåfør, bom og ferge. ${versusRate(c.driftPerKm, kmRate)}</p>`;
+
   const share = kost.fasteBelop(v, year), parts = Object.entries(share.deler);
   const monthly = parts.length ? `<h2>Faste beløp per måned</h2><dl>${parts.map(([k, n]) => row(kost.FASTE_BELOP[k], kr(n))).join('') + row('Sum per måned', kr(share.sum), big) + (year ? row(`Per km ved ${nok(year)} km i året`, krKm(share.perKm)) : '')}</dl>` : '';
   const mv = (k, d = '') => monthForm ? monthForm.get(k) : d;
@@ -289,7 +287,7 @@ function truckPage(me, t, common, year, kmRate, thisMonth, { error = '', ok = ''
 <div class="cols"><form class="card" method="post" action="/kostnader/${t.id}" autocomplete="off"><h2>Hva koster bilen?</h2><p class="muted">Skriv beløp uten mva. La feltet stå tomt hvis det ikke gjelder.</p>
 <h2 class="hint">Faste kostnader</h2>${inputs(Object.keys(kost.FAST))}<h2 class="hint">Kjøring</h2>${inputs(['km', 'forbruk', 'dieselpris', 'dekk', 'service', 'bom'])}<h2 class="hint">Sjåfør</h2>${inputs(['sjafor', 'diett'])}<button class="go">Lagre og regn ut</button></form>
 <section class="card"><h2>Beregnet per måned</h2><dl>${row('Faste kostnader', kr(c.fast)) + row('Diesel', kr(c.diesel)) + row('Dekk', kr(c.dekk)) + row('Service og reparasjoner', kr(c.service)) + row('Bom og ferge', kr(c.bom))
-  + row('Bilen uten sjåfør', kr(c.bil)) + row('Sjåfør med diett', kr(c.sjafor)) + row('Sum per måned', kr(c.sum), big) + row('Per km uten sjåfør', krKm(c.bilPerKm)) + row('Per km med sjåfør', krKm(c.sumPerKm), big)}</dl>${shared}${compare}${monthly}</section></div>
+  + row('Bilen uten sjåfør', kr(c.bil)) + row('Sjåfør med diett', kr(c.sjafor)) + row('Sum per måned', kr(c.sum), big) + row('Per km uten sjåfør', krKm(c.bilPerKm)) + row('Per km med sjåfør', krKm(c.sumPerKm), big)}</dl>${shared}${monthly}</section></div>
 <form class="card" method="post" action="/kostnader/${t.id}/maned" autocomplete="off"><h2>Før en måned</h2><p class="muted">Skriv det bilen faktisk brukte. Faste kostnader, lønn og diett hentes fra skjemaet over. Fører du samme måned på nytt, erstattes den.</p><div class="row">
 <div><label for="maned">Måned</label><input id="maned" name="maned" type="month" required max="2100-12" value="${esc(mv('maned', thisMonth))}"></div>${Object.entries(kost.MANED).map(([k, l]) => numField('m-' + k, k, l, mv(k))).join('')}</div><button class="go">Lagre måneden</button></form>
 ${months ? `<div class="wrap"><table><thead><tr><th>Måned</th><th>Km</th><th>Fast</th><th>Diesel</th><th>Dekk og verksted</th><th>Bom og ferge</th><th>Sjåfør</th><th>Sum</th><th>Per km uten sjåfør</th><th>Per km med sjåfør</th><th></th></tr></thead><tbody>${months}</tbody></table></div>` : ''}
@@ -463,12 +461,12 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
       const profit = { month, income: new Map(all('SELECT truck_id, amount FROM truck_income WHERE month = ?', month).map(x => [x.truck_id, x.amount])), form: msg?.incomeForm, saved: query.get('lagret') === '1' };
       const trucks = all('SELECT * FROM trucks ORDER BY reg').map(withMonths), key = s => s.replace(/[^\p{L}\p{N}]/gu, '');
       const suggested = all("SELECT DISTINCT folder FROM ddd_files WHERE kind = 'vu' ORDER BY folder").map(x => x.folder).filter(s => !trucks.some(t => key(t.reg) === key(s)));
-      send(res, status, costPage(me, trucks, suggested, common(), year(), getRates().km, profit, msg));
+      send(res, status, costPage(me, trucks, suggested, common(), year(), profit, msg));
     };
     if (url === '/kostnader' && !post) return list(200);
     if (url === '/kostnader/km' && post) {
       const f = await readForm(req), raw = f.get('km') || '', value = kost.lesTall(raw), aar = f.get('aar'), perYear = aar === null ? year() : kost.lesTall(aar);
-      if (value === null || value > RATES.km[1]) return list(400, { error: `Kostnad per km må være et tall fra 0 til ${nok(RATES.km[1])}, for eksempel 12,50.`, km: raw.slice(0, 20), aar });
+      if (value === null || value > 1000) return list(400, { error: 'Kostnad per km må være et tall fra 0 til 1 000, for eksempel 12,50.', km: raw.slice(0, 20), aar });
       if (perYear === null || perYear > 1_000_000 || (perYear > 0 && perYear < 1)) return list(400, { error: 'Kilometer per år må være et tall fra 0 til 1 000 000, for eksempel 90 000.', km: raw.slice(0, 20), aar });
       for (const [name, v] of [['lastebilkost', value], ['lastebilaar', perYear]]) run('INSERT INTO rates (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value', name, v);
       return list(200, { ok: 'Tallene er lagret.' });
@@ -494,7 +492,7 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     const find = () => { const t = id && get('SELECT * FROM trucks WHERE id = ?', Number(id)); return t && withMonths(t); };
     const f = post ? await readForm(req) : null, t = find();
     if (!t || (what && !post)) return list(404, { error: 'Fant ikke lastebilen.' });
-    const show = (status, msg) => send(res, status, truckPage(me, find(), common(), year(), getRates().km, thisMonth(), msg));
+    const show = (status, msg) => send(res, status, truckPage(me, find(), common(), year(), thisMonth(), msg));
     const wrong = label => `«${label}» må være et tall fra 0 og oppover, for eksempel 18 500,50.`;
     if (!post) return show(200);
     if (what === 'slett') { run('DELETE FROM trucks WHERE id = ?', t.id); return go(res, '/kostnader'); }

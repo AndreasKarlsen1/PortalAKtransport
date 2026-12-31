@@ -36,8 +36,8 @@ function fasteBelop(v, kmIAret) {
 
 function regnKalkyle(v) {
   const km = v.km || 0, f = fast(v), diesel = km / 10 * (v.forbruk || 0) * (v.dieselpris || 0), dekk = km * (v.dekk || 0), service = km * (v.service || 0), bom = v.bom || 0, sjafor = forer(v);
-  const drift = f + diesel + dekk + service, bil = drift + bom, sum = bil + sjafor;
-  return { fast: f, diesel, dekk, service, bom, bil, sjafor, sum, bilPerKm: per(bil, km), sumPerKm: per(sum, km), driftPerKm: per(drift, km) };
+  const bil = f + diesel + dekk + service + bom, sum = bil + sjafor;
+  return { fast: f, diesel, dekk, service, bom, bil, sjafor, sum, bilPerKm: per(bil, km), sumPerKm: per(sum, km) };
 }
 
 function regnManed(m) {
