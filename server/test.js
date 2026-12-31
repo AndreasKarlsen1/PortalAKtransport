@@ -453,7 +453,12 @@ test('bilkostnader: bare administrator fører, og tallene lagres', async () => {
   // Bare faste kostnader uten kilometer: summen vises, men den felles kostnaden per km gjelder fortsatt.
   assert.match(ren(await send(url, { forsikring: '1500' })), /den felles kostnaden, 4,25 kr per km/);
   assert.match(ren(await hent('/kostnader')), /AB 55555<\/a><\/td><td>1 500 kr<\/td><td colspan="2">4,25 kr \(felles\)/);
-  o = ren(await send('/kostnader/km', { km: String(sats + 1) })); assert.match(o, /Satsen er 1,00 kr for lav per km/);
+  // Forsikring per km: 1 500 kr i måneden er 18 000 kr i året, delt på 90 000 km er det 0,20 kr.
+  for (const aar of ['x', '-1', '1000001', '0,5']) assert.equal((await send('/kostnader/km', { km: '4,25', aar })).status, 400);
+  assert.doesNotMatch((await hent(url)).text, /Forsikring per km ved/);
+  assert.match(ren(await send('/kostnader/km', { km: '4,25', aar: '90 000' })), /<td>1 500 kr<\/td><td>0,20 kr<\/td>/);
+  assert.match(ren(await hent(url)), /Forsikring per km ved 90 000 km i året<\/dt><dd>0,20 kr/);
+  o = ren(await send('/kostnader/km', { km: String(sats + 1) })); assert.match(o, /name="aar"[^>]*value="90000"/); assert.match(o, /Satsen er 1,00 kr for lav per km/);
   const tall = { leasing: '15 000', forsikring: '5000', avgifter: '1000', annet: '4000', km: '8000', forbruk: '3', dieselpris: '20', dekk: '0,25', service: '0,5', bom: '9000', sjafor: '60000' };
   let s = await send(url, tall); assert.equal(s.status, 200);
   assert.doesNotMatch(s.text, /den felles kostnaden/); assert.match(ren(s), /Sum per måned<\/dt><dd class="big">148 000 kr/); assert.match(ren(s), /Per km uten sjåfør<\/dt><dd>11,00 kr/); assert.match(ren(s), /Per km med sjåfør<\/dt><dd class="big">18,50 kr/); assert.match(ren(s), /uten sjåfør, bom og ferge/);
