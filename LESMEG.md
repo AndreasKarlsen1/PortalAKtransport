@@ -45,4 +45,6 @@ Kildekoden ligger i `kilde/`. Reglene er i `js/regler.js`, og forklaringene bruk
 
 Railway trenger et volum (brukerlisten ligger der) og variabelen `ADMIN_EPOST`. Første gang åpnes `/oppstart`. Den godtar bare denne adressen sammen med engangskoden som står i Railway-loggen, og stenges når passordet er satt.
 
+Under `/kostnader` fører administrator kostnader per lastebil. Utregningen ligger i `server/kostnad.js`.
+
 Testene i `server/test.js` kjøres hver gang Docker-bildet bygges. Feiler de, blir ikke versjonen lagt ut.

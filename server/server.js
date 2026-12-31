@@ -10,6 +10,7 @@ const { createRoute } = require('./rute.js');
 const { createTolls } = require('./bom.js');
 const { FILTYPER } = require('./timelister.js');
 const { DDDTYPER } = require('./dddmapper.js');
+const kost = require('./kostnad.js');
 require('../kilde/js/ddd.js'); require('../kilde/js/mapper.js'); // samme leser som i nettleseren
 const { DDD, Mapper } = globalThis;
 
@@ -108,7 +109,8 @@ const loginPage = (email = '', error = '') => html('Logg inn', `<main class="cen
 const homePage = u => { const admin = u.role === 'admin'; return html('Startside', `${topBar(u)}<main class="page"><h1>Hva vil du gjøre?</h1><div class="tiles">
 <a class="card tile" href="${admin ? '/ddd/mapper' : '/ddd'}"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M2 38h40" stroke="#8a939e" stroke-width="2"/><path d="M4 30h6v8H4zM30 24h4v14h-4z" fill="#8a939e"/><path d="M12 8h8v30h-8zM22 8h6v30h-6zM36 14h5v24h-5z" fill="#2370cd"/></svg><h2>DDD-filer</h2><p class="muted">${admin ? 'Mapper for førere og biler. Sjekk kjøre- og hviletid.' : 'Sjekk kjøre- og hviletid fra førerkort og fartsskriver.'}</p></a>
 <a class="card tile" href="/prising"><svg viewBox="0 0 44 44" aria-hidden="true"><rect x="7" y="3" width="30" height="38" rx="4" fill="none" stroke="#2370cd" stroke-width="3"/><path d="M13 10h18v7H13z" fill="#2370cd"/><path d="M13 23h4v4h-4zM20 23h4v4h-4zM27 23h4v4h-4zM13 31h4v4h-4zM20 31h4v4h-4zM27 31h4v4h-4z" fill="#8a939e"/></svg><h2>Prising</h2><p class="muted">Regn ut pris for lastebil eller varebil.</p></a>
-${admin ? `<a class="card tile" href="/timelister"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#8a939e" stroke-width="3" stroke-linejoin="round"/><circle cx="22" cy="25" r="8" fill="#2370cd"/><path d="M22 20v5l4 2" fill="none" stroke="#fff" stroke-width="2"/></svg><h2>Timelister</h2><p class="muted">Mapper med timelister. Bare administrator ser dem.</p></a>` : ''}
+${admin ? `<a class="card tile" href="/timelister"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#8a939e" stroke-width="3" stroke-linejoin="round"/><circle cx="22" cy="25" r="8" fill="#2370cd"/><path d="M22 20v5l4 2" fill="none" stroke="#fff" stroke-width="2"/></svg><h2>Timelister</h2><p class="muted">Mapper med timelister. Bare administrator ser dem.</p></a>
+<a class="card tile" href="/kostnader"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M2 11h24v20H2zM26 18h9l7 7v6H26z" fill="none" stroke="#8a939e" stroke-width="3" stroke-linejoin="round"/><circle cx="11" cy="33" r="5" fill="#2370cd"/><circle cx="33" cy="33" r="5" fill="#2370cd"/></svg><h2>Bilkostnader</h2><p class="muted">Se hva hver lastebil koster per måned og per km.</p></a>` : ''}
 </div></main>`); };
 
 const RATES = {
@@ -229,6 +231,42 @@ ${devices.length ? `<section class="card"><h2>PC-er som sender filer selv</h2><u
 <script src="/dddmapper.js"></script>`);
 }
 
+// ---- Bilkostnader ----
+const kr = n => nok(Math.round(n)) + ' kr', krKm = n => n === null ? '–' : n.toLocaleString('nb-NO', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' kr';
+const monthName = m => { const s = new Intl.DateTimeFormat('nb-NO', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(m + '-01T00:00:00Z')); return s[0].toUpperCase() + s.slice(1); };
+const numField = (id, name, label, value) => `<div><label for="${id}">${label}</label><input id="${id}" name="${name}" type="text" inputmode="decimal" autocomplete="off" maxlength="20" value="${esc(value ?? '')}"></div>`;
+const show0 = n => n ? String(n).replace('.', ',') : '';
+
+function costPage(me, trucks, suggested, { error = '', reg = '' } = {}) {
+  const rows = trucks.map(t => {
+    const c = kost.regnKalkyle(t.data), last = t.months[0], m = last && kost.regnManed(last);
+    return `<tr><td><a href="/kostnader/${t.id}">${esc(t.reg)}</a></td><td>${c.sum ? kr(c.sum) : 'Ikke fylt ut'}</td><td>${krKm(c.bilPerKm)}</td><td>${krKm(c.sumPerKm)}</td><td>${last ? `${monthName(last.month)}: ${kr(m.sum)}` : 'Ingen måneder ført'}</td><td>${last ? krKm(m.sumPerKm) : '–'}</td></tr>`;
+  }).join('');
+  return html('Bilkostnader', `${topBar(me)}<main class="page"><h1>Bilkostnader</h1><p class="muted">Hva hver lastebil koster per måned og per kilometer. Alle beløp er uten mva. Bare administrator ser dem.</p>${note('err', error)}
+${trucks.length ? `<div class="wrap"><table><thead><tr><th>Lastebil</th><th>Beregnet per måned</th><th>Per km uten sjåfør</th><th>Per km med sjåfør</th><th>Siste førte måned</th><th>Per km</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}
+<form class="card" method="post" action="/kostnader/ny" autocomplete="off"><h2>Legg til en lastebil</h2><label for="reg">Registreringsnummer</label><input id="reg" name="reg" required maxlength="15" value="${esc(reg)}"${suggested.length ? ' list="biler"' : ''}>
+${suggested.length ? `<datalist id="biler">${suggested.map(s => `<option value="${esc(s)}">`).join('')}</datalist><p class="hint muted">Fra DDD-mappene dine: ${suggested.map(esc).join(', ')}</p>` : ''}<button class="go">Legg til</button></form></main>`);
+}
+
+function truckPage(me, t, kmRate, thisMonth, { error = '', ok = '', form = null, monthForm = null } = {}) {
+  const v = t.data, c = kost.regnKalkyle(v), row = (l, n, cls = '') => `<dt${cls}>${l}</dt><dd${cls}>${n}</dd>`, big = ' class="big"';
+  const inputs = keys => keys.map(k => numField('k-' + k, k, kost.KALKYLE[k], form ? form.get(k) : show0(v[k]))).join('');
+  const diff = c.driftPerKm === null ? null : kmRate - c.driftPerKm;
+  const compare = diff === null || !c.fast && !c.diesel ? '' : `<p class="${diff >= 0 ? 'ok' : 'err'}">Kilometersatsen for lastebil i Prising er ${krKm(kmRate)}. Bilen koster ${krKm(c.driftPerKm)} per km uten sjåfør, bom og ferge. ${diff >= 0 ? `Satsen dekker bilen, med ${krKm(diff)} til overs per km.` : `Satsen er ${krKm(-diff)} for lav per km.`}</p>`;
+  const mv = (k, d = '') => monthForm ? monthForm.get(k) : d;
+  const months = t.months.map(m => { const r = kost.regnManed(m); return `<tr><td>${monthName(m.month)}</td><td>${nok(m.km)}</td><td>${kr(m.fast)}</td><td>${kr(m.diesel)}</td><td>${kr(m.verksted)}</td><td>${kr(m.bom)}</td><td>${kr(m.sjafor)}</td><td><strong>${kr(r.sum)}</strong></td><td>${krKm(r.bilPerKm)}</td><td>${krKm(r.sumPerKm)}</td>
+<td><details><summary>Slett</summary><form method="post" action="/kostnader/${t.id}/slett-maned"><input type="hidden" name="maned" value="${m.month}"><button aria-label="Slett ${monthName(m.month)}">Ja, slett</button></form></details></td></tr>`; }).join('');
+  return html(t.reg, `${topBar(me)}<main class="page"><p><a href="/kostnader">Alle lastebiler</a></p><h1>${esc(t.reg)}</h1>${note('err', error)}${note('ok', ok)}
+<div class="cols"><form class="card" method="post" action="/kostnader/${t.id}" autocomplete="off"><h2>Hva koster bilen?</h2><p class="muted">Skriv beløp uten mva. La feltet stå tomt hvis det ikke gjelder.</p>
+<h2 class="hint">Faste kostnader</h2>${inputs(Object.keys(kost.FAST))}<h2 class="hint">Kjøring</h2>${inputs(['km', 'forbruk', 'dieselpris', 'dekk', 'service', 'bom'])}<h2 class="hint">Sjåfør</h2>${inputs(['sjafor'])}<button class="go">Lagre og regn ut</button></form>
+<section class="card"><h2>Beregnet per måned</h2><dl>${row('Faste kostnader', kr(c.fast)) + row('Diesel', kr(c.diesel)) + row('Dekk', kr(c.dekk)) + row('Service og reparasjoner', kr(c.service)) + row('Bom og ferge', kr(c.bom))
+  + row('Bilen uten sjåfør', kr(c.bil)) + row('Sjåfør', kr(c.sjafor)) + row('Sum per måned', kr(c.sum), big) + row('Per km uten sjåfør', krKm(c.bilPerKm)) + row('Per km med sjåfør', krKm(c.sumPerKm), big)}</dl>${compare}</section></div>
+<form class="card" method="post" action="/kostnader/${t.id}/maned" autocomplete="off"><h2>Før en måned</h2><p class="muted">Skriv det bilen faktisk brukte. Faste kostnader og sjåfør hentes fra skjemaet over. Fører du samme måned på nytt, erstattes den.</p><div class="row">
+<div><label for="maned">Måned</label><input id="maned" name="maned" type="month" required max="2100-12" value="${esc(mv('maned', thisMonth))}"></div>${Object.entries(kost.MANED).map(([k, l]) => numField('m-' + k, k, l, mv(k))).join('')}</div><button class="go">Lagre måneden</button></form>
+${months ? `<div class="wrap"><table><thead><tr><th>Måned</th><th>Km</th><th>Fast</th><th>Diesel</th><th>Dekk og verksted</th><th>Bom og ferge</th><th>Sjåfør</th><th>Sum</th><th>Per km uten sjåfør</th><th>Per km med sjåfør</th><th></th></tr></thead><tbody>${months}</tbody></table></div>` : ''}
+<details class="card"><summary>Slett ${esc(t.reg)}</summary><p class="hint">Bilen og ${t.months.length === 1 ? 'den ene måneden' : `alle ${t.months.length} månedene`} som er ført, blir borte. Det kan ikke angres.</p><form class="drop" method="post" action="/kostnader/${t.id}/slett"><button>Ja, slett bilen</button></form></details></main>`);
+}
+
 const setupPage = ({ error = '', name = '', email = '' } = {}) => html('Første gang', `<main class="center"><form class="card" method="post" action="/oppstart">
 <h1>AK Transport</h1><p class="muted">Første gang: lag din egen administratorkonto</p>${note('err', error)}
 <label for="kode">Engangskode (står i loggen i Railway)</label><input id="kode" name="kode" autocomplete="off" required maxlength="100">
@@ -251,6 +289,9 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     CREATE TABLE IF NOT EXISTS timesheets (id INTEGER PRIMARY KEY, folder TEXT NOT NULL, name TEXT NOT NULL, saved INTEGER NOT NULL, data BLOB NOT NULL, UNIQUE (folder, name));
     CREATE TABLE IF NOT EXISTS ddd_files (id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('card','vu')), folder TEXT NOT NULL, name TEXT NOT NULL, saved INTEGER NOT NULL,
       hash TEXT NOT NULL UNIQUE, data BLOB NOT NULL);
+    CREATE TABLE IF NOT EXISTS trucks (id INTEGER PRIMARY KEY, reg TEXT NOT NULL UNIQUE, data TEXT NOT NULL DEFAULT '{}');
+    CREATE TABLE IF NOT EXISTS truck_months (truck_id INTEGER NOT NULL REFERENCES trucks(id) ON DELETE CASCADE, month TEXT NOT NULL, km REAL NOT NULL, diesel REAL NOT NULL, verksted REAL NOT NULL,
+      bom REAL NOT NULL, fast REAL NOT NULL, sjafor REAL NOT NULL, PRIMARY KEY (truck_id, month));
     CREATE TABLE IF NOT EXISTS devices (id INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, created INTEGER NOT NULL, used INTEGER);`);
   const get = (sql, ...a) => db.prepare(sql).get(...a);
   const all = (sql, ...a) => db.prepare(sql).all(...a);
@@ -377,6 +418,49 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     res.setHeader('Content-Security-Policy', "frame-ancestors 'none'"); // programmet har sin egen, strengere regel i siden
     const stored = files ? `<script type="application/json" id="lagret">${JSON.stringify(files.map(f => ({ navn: f.name, data: Buffer.from(f.data).toString('base64') }))).replace(/</g, '\\u003c')}</script>` : '';
     send(res, 200, program.replace('<body>', () => '<body>' + bar(me) + stored));
+  }
+
+  const withMonths = t => ({ ...t, data: JSON.parse(t.data), months: all('SELECT * FROM truck_months WHERE truck_id = ? ORDER BY month DESC', t.id) });
+  // Leser tallfeltene i et skjema. bad er navnet på det første feltet som ikke er et gyldig tall.
+  const readNumbers = (f, fields) => { const v = Object.fromEntries(Object.keys(fields).map(k => [k, kost.lesTall(f.get(k))])); return { v, bad: fields[Object.keys(fields).find(k => v[k] === null)] }; };
+  async function costs(req, res, me, url, post) {
+    if (me.role !== 'admin') return denied(res, me);
+    const list = (status, msg) => {
+      const trucks = all('SELECT * FROM trucks ORDER BY reg').map(withMonths), key = s => s.replace(/[^\p{L}\p{N}]/gu, '');
+      const suggested = all("SELECT DISTINCT folder FROM ddd_files WHERE kind = 'vu' ORDER BY folder").map(x => x.folder).filter(s => !trucks.some(t => key(t.reg) === key(s)));
+      send(res, status, costPage(me, trucks, suggested, msg));
+    };
+    if (url === '/kostnader' && !post) return list(200);
+    if (url === '/kostnader/ny' && post) {
+      const raw = (await readForm(req)).get('reg') || '', reg = kost.lesReg(raw);
+      if (!reg) return list(400, { error: 'Skriv et gyldig registreringsnummer, for eksempel AB 12345.', reg: raw.slice(0, 15) });
+      const r = run('INSERT INTO trucks (reg) VALUES (?) ON CONFLICT (reg) DO NOTHING', reg);
+      return go(res, '/kostnader/' + (r.changes ? r.lastInsertRowid : get('SELECT id FROM trucks WHERE reg = ?', reg).id));
+    }
+    const [, id, what] = url.match(/^\/kostnader\/(\d{1,15})(?:\/(maned|slett-maned|slett))?$/) || [];
+    const find = () => { const t = id && get('SELECT * FROM trucks WHERE id = ?', Number(id)); return t && withMonths(t); };
+    const f = post ? await readForm(req) : null, t = find();
+    if (!t || (what && !post)) return list(404, { error: 'Fant ikke lastebilen.' });
+    const show = (status, msg) => send(res, status, truckPage(me, find(), getRates().km, new Date(now()).toISOString().slice(0, 7), msg));
+    const wrong = label => `«${label}» må være et tall fra 0 og oppover, for eksempel 18 500,50.`;
+    if (!post) return show(200);
+    if (what === 'slett') { run('DELETE FROM trucks WHERE id = ?', t.id); return go(res, '/kostnader'); }
+    if (what === 'slett-maned') {
+      const n = run('DELETE FROM truck_months WHERE truck_id = ? AND month = ?', t.id, f.get('maned') || '').changes;
+      return show(n ? 200 : 404, n ? { ok: 'Måneden er slettet.' } : { error: 'Fant ikke måneden.' });
+    }
+    if (what === 'maned') {
+      const month = f.get('maned') || '', { v, bad } = readNumbers(f, kost.MANED);
+      if (!/^20\d\d-(0[1-9]|1[0-2])$/.test(month)) return show(400, { error: 'Velg måned og år, for eksempel 2027-01.', monthForm: f });
+      if (bad) return show(400, { error: wrong(bad), monthForm: f });
+      run(`INSERT INTO truck_months (truck_id, month, km, diesel, verksted, bom, fast, sjafor) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (truck_id, month) DO UPDATE SET
+        km = excluded.km, diesel = excluded.diesel, verksted = excluded.verksted, bom = excluded.bom, fast = excluded.fast, sjafor = excluded.sjafor`, t.id, month, v.km, v.diesel, v.verksted, v.bom, kost.fast(t.data), t.data.sjafor || 0);
+      return show(200, { ok: `${monthName(month)} er lagret.` });
+    }
+    const { v, bad } = readNumbers(f, kost.KALKYLE);
+    if (bad) return show(400, { error: wrong(bad), form: f });
+    run('UPDATE trucks SET data = ? WHERE id = ?', JSON.stringify(v), t.id);
+    show(200, { ok: 'Lagret og regnet ut.' });
   }
 
   const css = CSS.trim();
@@ -575,6 +659,7 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     }
     if (url === '/timelister.js' && !post) return send(res, 200, timesheetJs, 'text/javascript; charset=utf-8');
     if (url === '/timelister' || url.startsWith('/timelister/')) return timesheets(req, res, me, url, post);
+    if (url === '/kostnader' || url.startsWith('/kostnader/')) return costs(req, res, me, url, post);
     if (url === '/brukere' || url.startsWith('/brukere/')) {
       if (me.role !== 'admin') return send(res, 403, html('Ingen tilgang', `${topBar(me)}<main class="page"><h1>Bare administrator har tilgang hit</h1></main>`));
       if (url === '/brukere' && !post) return send(res, 200, usersPage(me, listUsers()));

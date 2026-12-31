@@ -7,6 +7,7 @@ const { createApp } = require('./server.js');
 const { regnPris, regnVarebil, regnBom, sokBom } = require('./pris.js');
 const { sorterFiler } = require('./timelister.js');
 const { oppsummer } = require('./dddmapper.js');
+const { lesTall, lesReg, regnKalkyle, regnManed } = require('./kostnad.js');
 require('../kilde/js/demo.js');
 const { Demo } = globalThis;
 
@@ -98,7 +99,7 @@ test('starter ikke uten eierens e-postadresse', async () => {
 });
 
 test('uten innlogging vises ikke programmet', async () => {
-  for (const url of ['/', '/ddd', '/ddd/mapper', '/ddd/fil/1', '/ddd/sjekk/1', '/dddmapper.js', '/prising', '/prising/varebil', '/prising/bommer', '/pris.js', '/timelister', '/timelister.js', '/timelister/fil/1', '/konto', '/brukere', '/index.html', '/program.html', '/server.js', '/brukere.db', '/../server.js']) {
+  for (const url of ['/', '/ddd', '/ddd/mapper', '/ddd/fil/1', '/ddd/sjekk/1', '/dddmapper.js', '/prising', '/prising/varebil', '/prising/bommer', '/pris.js', '/timelister', '/timelister.js', '/timelister/fil/1', '/kostnader', '/kostnader/1', '/konto', '/brukere', '/index.html', '/program.html', '/server.js', '/brukere.db', '/../server.js']) {
     const r = await call('GET', url);
     assert.equal(r.status, 303, url); assert.equal(r.to, '/logg-inn'); assert.equal(r.text, '');
   }
@@ -425,6 +426,45 @@ test('en godkjent PC kan bare legge inn DDD-filer', async () => {
   assert.equal((await call('POST', url, { cookie: bruker })).status, 200); assert.equal((await pc('GET', '/ddd/enhet')).status, 200);
   await call('POST', '/brukere/rolle', { cookie: admin, form: { id: await idOf(admin, 'pc@eksempel.no') } }); assert.equal((await pc('GET', '/ddd/enhet')).status, 401);
   await call('POST', '/ddd/slett', { cookie: admin, form: { mappe: 'Per Pcsen' } });
+});
+
+test('bilkostnader regnes riktig', () => {
+  const v = { leasing: 15000, forsikring: 5000, avgifter: 1000, annet: 4000, km: 8000, forbruk: 3, dieselpris: 20, dekk: 0.25, service: 0.5, bom: 9000, sjafor: 60000 };
+  assert.deepEqual(regnKalkyle(v), { fast: 25000, diesel: 48000, dekk: 2000, service: 4000, bom: 9000, bil: 88000, sjafor: 60000, sum: 148000, bilPerKm: 11, sumPerKm: 18.5, driftPerKm: 9.875 });
+  assert.equal(regnKalkyle({}).sum, 0); assert.equal(regnKalkyle({ leasing: 1 }).bilPerKm, null, 'deler ikke på null km');
+  assert.deepEqual(regnManed({ km: 1000, diesel: 6000, verksted: 1000, bom: 500, fast: 2500, sjafor: 5000 }), { bil: 10000, sum: 15000, bilPerKm: 10, sumPerKm: 15 });
+  assert.deepEqual(['18 500,50', '18\u00a0500', '3.2', '', undefined, '-1', '1e3', 'x', '1,2,3', '99999999'].map(lesTall), [18500.5, 18500, 3.2, 0, 0, null, null, null, null, null]);
+  assert.deepEqual(['ab12345', ' AB  12345 ', 'ab 1234', 'x', '<b>1', 'BARE ORD'].map(lesReg), ['AB 12345', 'AB 12345', 'AB 1234', null, null, null]);
+});
+
+test('bilkostnader: bare administrator fører, og tallene lagres', async () => {
+  const admin = (await login(ADMIN, PW)).cookie, bruker = await activeUser(admin, 'Kost', 'kost@eksempel.no', 'kost-sitt-passord');
+  const hent = (url, cookie = admin) => call('GET', url, { cookie }), send = (url, form, cookie = admin, x) => call('POST', url, { cookie, form, ...x });
+  const ren = r => r.text.replace(/[\u00a0\u202f]/g, ' ');
+  assert.match((await hent('/')).text, /href="\/kostnader"/); assert.doesNotMatch((await hent('/', bruker)).text, /kostnader/);
+  assert.equal((await send('/kostnader/ny', { reg: '<b>' })).status, 400);
+  const ny = await send('/kostnader/ny', { reg: 'ab55555' }), url = ny.to; assert.equal(ny.status, 303); assert.match(url, /^\/kostnader\/\d+$/);
+  assert.equal((await send('/kostnader/ny', { reg: 'AB 55555' })).to, url, 'samme bil legges ikke inn to ganger');
+  const tall = { leasing: '15 000', forsikring: '5000', avgifter: '1000', annet: '4000', km: '8000', forbruk: '3', dieselpris: '20', dekk: '0,25', service: '0,5', bom: '9000', sjafor: '60000' };
+  let s = await send(url, tall); assert.equal(s.status, 200);
+  assert.match(ren(s), /Sum per måned<\/dt><dd class="big">148 000 kr/); assert.match(ren(s), /Per km uten sjåfør<\/dt><dd>11,00 kr/); assert.match(ren(s), /Per km med sjåfør<\/dt><dd class="big">18,50 kr/); assert.match(ren(s), /uten sjåfør, bom og ferge/);
+  // Feil i ett felt lagrer ingenting, og det du skrev står igjen.
+  s = await send(url, { ...tall, leasing: '1', dekk: '"><i>x' }); assert.equal(s.status, 400); assert.match(s.text, /«Dekk, kr per km» må være et tall/); assert.ok(!s.text.includes('<i>x')); assert.match(s.text, /name="leasing"[^>]*value="1"/);
+  assert.match((await hent(url)).text, /name="leasing"[^>]*value="15000"/);
+  const maned = { maned: '2027-01', km: '10000', diesel: '60000', verksted: '5000', bom: '10000' };
+  s = await send(url + '/maned', maned); assert.equal(s.status, 200); assert.match(ren(s), /Januar 2027<\/td><td>10 000<\/td><td>25 000 kr/); assert.match(ren(s), /<strong>160 000 kr<\/strong><\/td><td>10,00 kr<\/td><td>16,00 kr/);
+  // Endrede faste kostnader endrer ikke måneder som alt er ført.
+  await send(url, { ...tall, leasing: '25000' }); s = await hent(url); assert.match(ren(s), /<strong>160 000 kr<\/strong>/);
+  await send(url + '/maned', maned); s = await hent(url); assert.match(ren(s), /<strong>170 000 kr<\/strong>/); assert.equal(s.text.match(/Januar 2027<\/td>/g).length, 1, 'samme måned erstattes');
+  for (const x of [{ maned: '2027-13' }, { maned: '' }, { km: '-5' }]) assert.equal((await send(url + '/maned', { ...maned, ...x })).status, 400);
+  assert.match(ren(await hent('/kostnader')), /AB 55555<\/a><\/td><td>158 000 kr.*Januar 2027: 170 000 kr<\/td><td>17,00 kr/);
+  for (const u of ['/kostnader', url]) { const r = await hent(u, bruker); assert.equal(r.status, 403); assert.ok(!r.text.includes('55555')); }
+  for (const u of ['/kostnader/ny', url, url + '/maned', url + '/slett']) assert.equal((await send(u, tall, bruker)).status, 403);
+  assert.equal((await send(url + '/slett', {}, admin, { headers: { 'sec-fetch-site': 'cross-site' } })).status, 403);
+  await stop(); await start(); assert.match(ren(await hent(url)), /<strong>170 000 kr<\/strong>/, 'ligger der etter omstart');
+  assert.equal((await send(url + '/slett-maned', { maned: '2027-01' })).status, 200); assert.equal((await send(url + '/slett-maned', { maned: '2027-01' })).status, 404);
+  assert.equal((await hent(url + '/slett')).status, 404); assert.equal((await send(url + '/slett', {})).to, '/kostnader');
+  assert.equal((await hent(url)).status, 404); assert.ok(!(await hent('/kostnader')).text.includes('55555'));
 });
 
 test('opplastingen forteller hvor filene havnet', () => {
