@@ -77,6 +77,7 @@ button.go{width:100%;height:46px;margin-top:20px;border:0;background:#2370cd;col
 .row{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:0 14px;align-items:end}
 .wrap{overflow-x:auto;background:#fff;border:1px solid #dfe3e8;border-radius:10px}table{width:100%;border-collapse:collapse;min-width:720px}
 th,td{text-align:left;padding:11px 14px;border-bottom:1px solid #eceff2;font-size:15px}th{font-size:13px;color:#5a6470}tr:last-child td{border:0}
+#innkjort{min-width:0}#innkjort table{min-width:460px}#innkjort th,#innkjort td{padding:9px 8px}#innkjort td input{min-width:110px}
 td form{display:inline-block;margin:2px 4px 2px 0}.off{color:#b3261e;font-weight:600}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px}
 .tile{display:block;min-height:190px;color:inherit;text-decoration:none}.tile svg{width:44px;height:44px;display:block;margin-bottom:10px}
