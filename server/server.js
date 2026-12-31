@@ -11,6 +11,7 @@ const { createTolls } = require('./bom.js');
 const { FILTYPER } = require('./timelister.js');
 const { DDDTYPER } = require('./dddmapper.js');
 const kost = require('./kostnad.js');
+const { lesAvregning, del } = require('./avregning.js');
 require('../kilde/js/ddd.js'); require('../kilde/js/mapper.js'); // samme leser som i nettleseren
 const { DDD, Mapper } = globalThis;
 
@@ -305,13 +306,33 @@ const ledgerRows = (t, aar, common, year) => MONTHS.map(mm => {
 const colored = n => `<strong${n < 0 ? ' class="off"' : ''}>${kr(n)}</strong>`;
 const yearNav = (base, aar) => `<nav class="tabs" aria-label="Velg år">${[aar - 1, aar, aar + 1].filter(y => y >= 2000 && y <= 2099).map(y => `<a href="${base}?aar=${y}"${y === aar ? ' aria-current="page"' : ''}>${y}</a>`).join('')}</nav>`;
 
-function ledgerListPage(me, trucks, aar, common, year, error = '') {
+function ledgerListPage(me, trucks, aar, common, year, error = '', waiting = 0) {
   const tiles = trucks.map(t => {
     const s = kost.fortjeneste(ledgerRows(t, aar, common, year));
     return `<a class="card tile" href="/regnskap/${t.id}?aar=${aar}"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#2370cd" stroke-width="3" stroke-linejoin="round"/></svg><h2>${esc(t.reg)}</h2>${s.antall ? `<p>${s.rest < 0 ? 'Underskudd' : 'Fortjeneste'}: ${colored(s.rest)}</p><p class="muted">${s.antall === 1 ? '1 måned' : `${s.antall} måneder`} ført i ${aar}</p>` : `<p class="muted">Ingen innkjørte beløp i ${aar}</p>`}</a>`;
   }).join('');
   return html('Bilregnskap', `${topBar(me)}<main class="page"><h1>Bilregnskap</h1><p class="muted">Åpne mappen til en lastebil for å skrive inn innkjørt og drivstoff. Bare administrator ser dem.</p>${note('err', error)}${yearNav('/regnskap', aar)}
-${trucks.length ? `<div class="tiles">${tiles}</div>` : '<p>Ingen lastebiler er lagt inn. <a href="/kostnader">Legg dem til i Bilkostnader.</a></p>'}</main>`);
+${trucks.length ? `<div class="tiles">${tiles}</div>` : '<p>Ingen lastebiler er lagt inn. <a href="/kostnader">Legg dem til i Bilkostnader.</a></p>'}
+<section class="card"><h2>Avregninger</h2><p class="muted">Legg inn avregningen som PDF, så fordeles innkjørt på riktig bil og måned.${waiting ? ` <strong>${waiting} venter på godkjenning.</strong>` : ''}</p><p class="open"><a class="go" href="/regnskap/avregning">Åpne avregninger</a></p></section></main>`);
+}
+
+const ORE = new Intl.NumberFormat('nb-NO', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), krOre = n => `${Number.isInteger(n) ? nok(n) : ORE.format(n)} kr`;
+const regKey = s => s.replace(/[^\p{L}\p{N}]/gu, '').toUpperCase();
+function settlementPage(me, waiting, done, trucks, { error = '', ok = '' } = {}) {
+  const act = (s, what, label, cls = '') => `<form method="post" action="/regnskap/avregning/${s.id}/${what}"><button${cls} aria-label="${label} avregning ${esc(s.nr)}">${label}</button></form>`;
+  const pending = waiting.map(s => {
+    const rows = s.lines.filter(l => l.reg).map(l => { const t = trucks.find(x => regKey(x.reg) === l.reg), before = t?.income[s.month] || 0;
+      return `<tr><td>${esc(t ? t.reg : l.reg)}</td><td>${krOre(l.amount)}</td><td>${t ? before ? `Fra før ${krOre(before)}. Blir <strong>${krOre(Math.round((before + l.amount) * 100) / 100)}</strong>` : 'Legges inn som innkjørt' : '<span class="off">Ikke i Bilkostnader. Tas ikke med.</span>'}</td></tr>`; }).join('');
+    const rest = s.lines.find(l => !l.reg);
+    return `<section class="card smal"><h2>Avregning ${esc(s.nr)}, ${monthName(s.month).toLowerCase()}</h2><p class="muted"><a href="/regnskap/avregning/${s.id}/fil">${esc(s.name)}</a>. Total ${krOre(s.total)} uten mva.</p>
+<form method="post" action="/regnskap/avregning/${s.id}/godkjenn">${rows ? `<div class="wrap"><table><thead><tr><th>Bil</th><th>Beløp</th><th>${esc(monthName(s.month))}</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}
+${rest ? `<label for="uten-${s.id}">${krOre(rest.amount)} står uten bil. Hvor skal det?</label><select id="uten-${s.id}" name="uten" required><option value="">Velg</option><option value="del">Del likt på alle bilene</option>${trucks.map(t => `<option value="${t.id}">${esc(t.reg)}</option>`).join('')}<option value="nei">Ikke ta det med</option></select>` : ''}
+<button class="go">Godkjenn og legg inn</button></form><div class="drop">${act(s, 'fjern', 'Fjern')}</div></section>`;
+  }).join('');
+  const rows = done.map(s => `<tr><td><a href="/regnskap/avregning/${s.id}/fil">${esc(s.nr)}</a></td><td>${esc(monthName(s.month))}</td><td>${krOre(s.total)}</td><td>${s.posts.map(p => `${esc(p.reg)}: ${krOre(p.amount)}`).join('<br>') || 'Ingen'}${s.left ? `<br><span class="off">Ikke lagt inn: ${krOre(s.left)}</span>` : ''}</td><td>${act(s, 'angre', 'Angre')}</td></tr>`).join('');
+  return html('Avregninger', `${topBar(me)}<main class="page"><p><a href="/regnskap">Alle mappene</a></p><h1>Avregninger</h1>${note('err', error)}${note('ok', ok)}
+<section class="card"><h2>Legg inn avregninger</h2><p class="muted">Velg én eller flere PDF-er. Du ser beløpene per bil og godkjenner før noe legges inn. Samme avregning kan ikke legges inn to ganger.</p><input type="file" id="filer" accept=".pdf" multiple hidden aria-label="Avregninger"><button class="go" id="lastopp" disabled>Velg PDF-er</button><p id="status" class="hint" role="status"></p></section>
+${pending}${rows ? `<h2>Lagt inn</h2><div class="wrap"><table><thead><tr><th>Nr.</th><th>Måned</th><th>Total</th><th>Fordelt på</th><th>Endre</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}</main><script src="/avregningopp.js"></script>`);
 }
 
 function ledgerPage(me, t, aar, common, year, { error = '', saved = false, form = null } = {}) {
@@ -324,7 +345,8 @@ function ledgerPage(me, t, aar, common, year, { error = '', saved = false, form 
 <section class="card smal"><h2>Innkjørt, utgifter og fortjeneste ${aar}</h2><p class="muted">Skriv beløp uten mva. Drivstoff er fylt ut med det beregnede beløpet. Skriv over det for å endre en måned. Tømmer du feltet, kommer det beregnede beløpet tilbake.</p>
 <form method="post" action="/regnskap/${t.id}" autocomplete="off"><input type="hidden" name="aar" value="${aar}"><div class="wrap"><table><thead><tr><th>Måned</th><th>Innkjørt, kr</th><th>Drivstoff, kr</th><th>Andre utgifter</th><th>Sum utgifter</th><th>Fortjeneste</th></tr></thead><tbody>${body}<tr><td><strong>Sum så langt</strong></td>${total}</tr></tbody></table></div><button class="go">Lagre og regn ut</button></form>
 ${s.antall ? `<p class="${s.rest < 0 ? 'err' : 'ok'}">${s.rest < 0 ? 'Underskudd' : 'Fortjeneste'} så langt i ${aar}: ${kr(Math.abs(s.rest))}. Summen tar bare med måneder der innkjørt er fylt ut.</p>` : ''}
-<p class="hint">Andre utgifter er leasing, tralle, forsikring, bom, dekk, service, lønn og diett. De endrer du i <a href="/kostnader/${t.id}">Bilkostnader</a>.</p></section></main>`);
+<p class="hint">Andre utgifter er leasing, tralle, forsikring, bom, dekk, service, lønn og diett. De endrer du i <a href="/kostnader/${t.id}">Bilkostnader</a>.</p></section>
+${t.settled?.length ? `<section class="card"><h2>Avregninger ${aar}</h2><ul class="files">${t.settled.map(s => `<li><a href="/regnskap/avregning/${s.id}/fil">${esc(s.name)}</a><span class="muted">${esc(monthName(s.month))}</span><strong>${krOre(s.amount)}</strong></li>`).join('')}</ul></section>` : ''}</main>`);
 }
 
 const setupPage = ({ error = '', name = '', email = '' } = {}) => html('Første gang', `<main class="center"><form class="card" method="post" action="/oppstart">
@@ -354,6 +376,9 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
       bom REAL NOT NULL, fast REAL NOT NULL, sjafor REAL NOT NULL, PRIMARY KEY (truck_id, month));
     CREATE TABLE IF NOT EXISTS truck_income (truck_id INTEGER NOT NULL REFERENCES trucks(id) ON DELETE CASCADE, month TEXT NOT NULL, amount REAL NOT NULL, PRIMARY KEY (truck_id, month));
     CREATE TABLE IF NOT EXISTS truck_diesel (truck_id INTEGER NOT NULL REFERENCES trucks(id) ON DELETE CASCADE, month TEXT NOT NULL, amount REAL NOT NULL, PRIMARY KEY (truck_id, month));
+    CREATE TABLE IF NOT EXISTS settlements (id INTEGER PRIMARY KEY, nr TEXT NOT NULL UNIQUE, month TEXT NOT NULL, total REAL NOT NULL, name TEXT NOT NULL, approved INTEGER NOT NULL DEFAULT 0, data BLOB NOT NULL);
+    CREATE TABLE IF NOT EXISTS settlement_lines (settlement_id INTEGER NOT NULL REFERENCES settlements(id) ON DELETE CASCADE, reg TEXT NOT NULL, amount REAL NOT NULL, PRIMARY KEY (settlement_id, reg));
+    CREATE TABLE IF NOT EXISTS settlement_posts (settlement_id INTEGER NOT NULL REFERENCES settlements(id) ON DELETE CASCADE, truck_id INTEGER NOT NULL REFERENCES trucks(id) ON DELETE CASCADE, amount REAL NOT NULL, PRIMARY KEY (settlement_id, truck_id));
     CREATE TABLE IF NOT EXISTS devices (id INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, created INTEGER NOT NULL, used INTEGER);`);
   const get = (sql, ...a) => db.prepare(sql).get(...a);
   const all = (sql, ...a) => db.prepare(sql).all(...a);
@@ -491,15 +516,76 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
   const thisMonth = () => new Date(now()).toISOString().slice(0, 7);
   // Leser tallfeltene i et skjema. bad er navnet på det første feltet som ikke er et gyldig tall.
   const readNumbers = (f, fields) => { const v = Object.fromEntries(Object.keys(fields).map(k => [k, kost.lesTall(f.get(k))])); return { v, bad: fields[Object.keys(fields).find(k => v[k] === null)] }; };
+  // Alt eller ingenting: feiler ett steg, blir ingen av beløpene endret.
+  function together(work) { db.exec('BEGIN IMMEDIATE'); try { work(); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; } }
+  // Legger et beløp til det som alt står som innkjørt. Null igjen fjerner beløpet.
+  function addIncome(id, month, amount) {
+    const next = Math.round(((get('SELECT amount FROM truck_income WHERE truck_id = ? AND month = ?', id, month)?.amount || 0) + amount) * 100) / 100;
+    saveAmount('truck_income', id, month, next > 0 ? next : undefined);
+  }
+  async function saveSettlement(req, res) {
+    const data = await readBody(req, MAX_FILE), name = header(req, 'x-navn'), json = (status, d) => sendJson(res, status, d);
+    if (!/^[^\x00-\x1f\\/]{1,196}\.pdf$/i.test(name)) return json(400, { feil: 'Filen må være en PDF.' });
+    let a;
+    try { a = lesAvregning(data); } catch (e) { if (!e.visible) throw e; return json(400, { feil: e.message }); }
+    if (get('SELECT 1 AS x FROM settlements WHERE nr = ?', a.nr)) return json(409, { feil: `Avregning ${a.nr} ligger her fra før.` });
+    if (get('SELECT COALESCE(SUM(LENGTH(data)), 0) AS n FROM settlements').n + data.length > MAX_FILES_TOTAL) return json(413, { feil: 'Det er ikke plass til flere filer.' });
+    together(() => {
+      const id = run('INSERT INTO settlements (nr, month, total, name, data) VALUES (?, ?, ?, ?, ?)', a.nr, a.maned, a.total, name, data).lastInsertRowid;
+      for (const l of [...a.biler, ...(a.uten ? [{ reg: '', belop: a.uten }] : [])]) run('INSERT INTO settlement_lines (settlement_id, reg, amount) VALUES (?, ?, ?)', id, l.reg, l.belop);
+    });
+    json(200, { ok: true, nr: a.nr });
+  }
+  async function settlements(req, res, me, url, post) {
+    if (post && url === '/regnskap/avregning/fil') return saveSettlement(req, res);
+    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+    const trucks = all('SELECT * FROM trucks ORDER BY reg').map(withMonths), COLS = 'SELECT id, nr, month, total, name, approved FROM settlements';
+    const lines = id => all('SELECT reg, amount FROM settlement_lines WHERE settlement_id = ? ORDER BY reg', id);
+    const show = (status, msg) => {
+      const list = all(`${COLS} ORDER BY month DESC, nr DESC`).map(s => { const posts = all('SELECT t.reg, p.amount FROM settlement_posts p JOIN trucks t ON t.id = p.truck_id WHERE p.settlement_id = ? ORDER BY t.reg', s.id);
+        return { ...s, lines: lines(s.id), posts, left: Math.round((s.total - posts.reduce((n, p) => n + p.amount, 0)) * 100) / 100 }; });
+      send(res, status, settlementPage(me, list.filter(s => !s.approved), list.filter(s => s.approved), all('SELECT * FROM trucks ORDER BY reg').map(withMonths), msg));
+    };
+    if (url === '/regnskap/avregning' && !post) return show(200);
+    const [, id, what] = url.match(/^\/regnskap\/avregning\/(\d{1,15})\/(fil|godkjenn|angre|fjern)$/) || [], s = id && get(`${COLS} WHERE id = ?`, Number(id));
+    if (!s || post === (what === 'fil')) return show(404, { error: 'Fant ikke avregningen.' });
+    if (what === 'fil') return download(res, { name: s.name, data: get('SELECT data FROM settlements WHERE id = ?', s.id).data });
+    const f = await readForm(req), state = get(`${COLS} WHERE id = ?`, s.id)?.approved;
+    if (what === 'fjern') { if (state) return show(409, { error: 'Trykk Angre først.' }); run('DELETE FROM settlements WHERE id = ?', s.id); return show(200, { ok: `Avregning ${s.nr} er fjernet.` }); }
+    if (what === 'angre') {
+      if (!state) return show(409, { error: 'Avregningen er ikke lagt inn.' });
+      together(() => {
+        for (const p of all('SELECT truck_id, amount FROM settlement_posts WHERE settlement_id = ?', s.id)) addIncome(p.truck_id, s.month, -p.amount);
+        run('DELETE FROM settlement_posts WHERE settlement_id = ?', s.id); run('UPDATE settlements SET approved = 0 WHERE id = ?', s.id);
+      });
+      return show(200, { ok: `Avregning ${s.nr} er trukket fra igjen og venter på godkjenning.` });
+    }
+    if (state) return show(409, { error: `Avregning ${s.nr} er lagt inn fra før.` });
+    const sums = new Map(), add = (t, n) => sums.set(t.id, (sums.get(t.id) || 0) + n);
+    for (const l of lines(s.id)) {
+      if (l.reg) { const t = trucks.find(x => regKey(x.reg) === l.reg); if (t) add(t, l.amount); continue; }
+      const to = f.get('uten'), one = trucks.find(t => String(t.id) === to);
+      if (to === 'del' && trucks.length) del(l.amount, trucks.length).forEach((n, i) => add(trucks[i], n));
+      else if (one) add(one, l.amount);
+      else if (to !== 'nei') return show(400, { error: `Velg hvor beløpet uten bil i avregning ${s.nr} skal.` });
+    }
+    together(() => {
+      for (const [truck, n] of sums) { addIncome(truck, s.month, n); run('INSERT INTO settlement_posts (settlement_id, truck_id, amount) VALUES (?, ?, ?)', s.id, truck, n); }
+      run('UPDATE settlements SET approved = 1 WHERE id = ?', s.id);
+    });
+    show(200, { ok: `Avregning ${s.nr} er lagt inn på ${sums.size} ${sums.size === 1 ? 'bil' : 'biler'}.` });
+  }
+
   async function ledger(req, res, me, url, post) {
     if (me.role !== 'admin') return denied(res, me);
+    if (url === '/regnskap/avregning' || url.startsWith('/regnskap/avregning/')) return settlements(req, res, me, url, post);
     const common = savedRate('lastebilkost'), year = savedRate('lastebilaar'), query = new URLSearchParams(req.url.split('?')[1] || '');
     const pickYear = s => /^20\d\d$/.test(s || '') ? Number(s) : null, aar = pickYear(query.get('aar')) || Number(thisMonth().slice(0, 4));
-    const list = (status, error) => send(res, status, ledgerListPage(me, all('SELECT * FROM trucks ORDER BY reg').map(withMonths), aar, common, year, error));
+    const list = (status, error) => send(res, status, ledgerListPage(me, all('SELECT * FROM trucks ORDER BY reg').map(withMonths), aar, common, year, error, get('SELECT COUNT(*) AS n FROM settlements WHERE approved = 0').n));
     if (url === '/regnskap' && !post) return list(200);
     const [, id] = url.match(/^\/regnskap\/(\d{1,15})$/) || [], raw = id && get('SELECT * FROM trucks WHERE id = ?', Number(id));
     if (!raw) return list(404, 'Fant ikke lastebilen.');
-    const t = withMonths(raw);
+    const t = { ...withMonths(raw), settled: all('SELECT s.id, s.name, s.month, p.amount FROM settlement_posts p JOIN settlements s ON s.id = p.settlement_id WHERE p.truck_id = ? AND s.month LIKE ? ORDER BY s.month, s.nr', raw.id, `${aar}-%`) };
     if (!post) return send(res, 200, ledgerPage(me, t, aar, common, year, { saved: query.get('lagret') === '1' }));
     const f = await readForm(req), chosen = pickYear(f.get('aar'));
     if (!chosen) return list(400, 'Velg et gyldig år.');
@@ -576,6 +662,7 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
   const css = CSS.trim();
   const timesheetJs = fs.readFileSync(path.join(__dirname, 'timelister.js'), 'utf8');
   const dddJs = fs.readFileSync(path.join(__dirname, 'dddmapper.js'), 'utf8');
+  const settlementJs = fs.readFileSync(path.join(__dirname, 'avregningopp.js'), 'utf8');
   const priceJs = fs.readFileSync(path.join(__dirname, 'pris.js'), 'utf8');
   const program = fs.readFileSync(programFile, 'utf8');
   if (!program.includes('<body>')) throw new Error('Fant ikke <body> i programmet.');
@@ -769,6 +856,7 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     }
     if (url === '/timelister.js' && !post) return send(res, 200, timesheetJs, 'text/javascript; charset=utf-8');
     if (url === '/timelister' || url.startsWith('/timelister/')) return timesheets(req, res, me, url, post);
+    if (url === '/avregningopp.js' && !post) return send(res, 200, settlementJs, 'text/javascript; charset=utf-8');
     if (url === '/regnskap' || url.startsWith('/regnskap/')) return ledger(req, res, me, url, post);
     if (url === '/kostnader' || url.startsWith('/kostnader/')) return costs(req, res, me, url, post);
     if (url === '/brukere' || url.startsWith('/brukere/')) {

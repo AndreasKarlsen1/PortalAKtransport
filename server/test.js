@@ -8,6 +8,7 @@ const { regnPris, regnVarebil, regnBom, sokBom } = require('./pris.js');
 const { sorterFiler } = require('./timelister.js');
 const { oppsummer } = require('./dddmapper.js');
 const { lesTall, lesReg, regnKalkyle, regnManed, fasteBelop, utgift, dieselI, fortjeneste } = require('./kostnad.js');
+const { lesAvregning, del } = require('./avregning.js');
 require('../kilde/js/demo.js');
 const { Demo } = globalThis;
 
@@ -533,6 +534,64 @@ test('bilregnskap: en mappe per bil med innkjørt og diesel', async () => {
   await send(url, { aar: '2027', 'diesel-01': '' }); assert.match((await hent(url + '?aar=2027')).text, /<strong>67 000 kr/, 'tomt felt gir beregnet diesel');
   await stop(); await start(); assert.match((await hent(url + '?aar=2027')).text, /name="inn-01"[^>]*value="200000"/);
   await send(`/kostnader/${id}/slett`, {}); assert.equal((await hent(url)).status, 404);
+});
+
+// En oppdiktet avregning, bygd opp som de ekte: tekstbiter i tegnerekkefølge, noen med kerning og oktale tegn.
+function lagAvregning({ nr = '1', dato = '28.02.2031', turer, sumBil, mva = 0, total, pakk = false }) {
+  const kr = n => { const [a, b] = Math.abs(n).toFixed(2).split('.'); return a.replace(/\B(?=(\d{3})+$)/g, '.') + ',' + b + (n < 0 ? '-' : ''); };
+  const biter = ['AVREGNING', 'Avregningsnr', nr, 'Avregningsdato', dato, 'Leverand'], sum = {};
+  for (const [bil, ...linjer] of turer) {
+    biter.push('Tur', 'Avg.', 'BYEN', '01.02.2031', 'Tr.middel', ...(bil ? [bil] : []), 'Ref.', 'Ant KM', '100');
+    for (const l of linjer) biter.push('TILLEGG (X)', '1,00', kr(l), 'F');
+    const s = linjer.reduce((a, b) => a + b, 0); sum[bil] = (sum[bil] || 0) + s; biter.push(kr(s), 'Sum');
+  }
+  for (const [bil, s] of Object.entries(sumBil || sum)) if (bil) biter.push('Sum Bil', bil, kr(s));
+  const n = total ?? Object.values(sum).reduce((a, b) => a + b, 0);
+  biter.push('TOTALT DENNE AVREGNING', 'Pliktig (P)', 'NOK', 'NOK', kr(n), 'NOK', kr(mva), 'NOK', kr(n + mva), kr(0), 'AVREGNET HITTIL I ', 'NOK', kr(9e6));
+  const inn = Buffer.from('BT\n' + biter.map((b, i) => { const e = b.replace(/[()]/g, c => '\\0' + c.charCodeAt(0).toString(8)); return i % 2 ? `(${e}) Tj` : `[ (${e.slice(0, 1)}) -3 (${e.slice(1)}) 0 ] TJ [ <006E> 0 ] TJ`; }).join('\n') + '\nET\n', 'latin1');
+  const data = pakk ? require('node:zlib').deflateSync(inn) : inn;
+  return Buffer.concat([Buffer.from(`%PDF-1.3\n4 0 obj\n<<\n/Length ${data.length}\n${pakk ? '/Filter /FlateDecode\n' : ''}>>\nstream\n`), data, Buffer.from('\nendstream\nendobj\n%%EOF')]);
+}
+
+test('avregning: leser beløp per bil og stopper når summene ikke stemmer', () => {
+  const turer = [['EF11111', 1000, 250.5], ['EF11111', 2000, -500], ['EF22222', 7000]];
+  for (const pakk of [false, true]) assert.deepEqual(lesAvregning(lagAvregning({ nr: '77', turer, pakk })),
+    { nr: '77', dato: '2031-02-28', maned: '2031-02', biler: [{ reg: 'EF11111', belop: 2750.5 }, { reg: 'EF22222', belop: 7000 }], uten: 0, total: 9750.5 });
+  assert.deepEqual(lesAvregning(lagAvregning({ turer: [['', 1234.56]], mva: 300 })), { nr: '1', dato: '2031-02-28', maned: '2031-02', biler: [], uten: 1234.56, total: 1234.56 });
+  assert.throws(() => lesAvregning(lagAvregning({ turer, total: 9999 })), /stemmer ikke/); assert.throws(() => lesAvregning(lagAvregning({ turer, sumBil: { EF11111: 2750.5, EF22222: 7001 } })), /stemmer ikke/);
+  assert.throws(() => lesAvregning(lagAvregning({ turer, sumBil: { EF11111: 2750.5 } })), /stemmer ikke/);
+  assert.throws(() => lesAvregning(Buffer.from('%PDF-1.3 bare bilder')), /skannet/); assert.throws(() => lesAvregning(Buffer.from('hei')), /ikke en PDF/);
+  assert.throws(() => lesAvregning(lagAvregning({ dato: 'i går', turer })), /Kjenner ikke/);
+  assert.deepEqual(del(100, 3), [33.33, 33.33, 33.34]); assert.deepEqual(del(-1, 2), [-0.5, -0.5]);
+});
+
+test('avregning: godkjennes før beløpene legges på bilene, og kan angres', async () => {
+  const admin = (await login(ADMIN, PW)).cookie, bruker = await activeUser(admin, 'Avr', 'avr@eksempel.no', 'avr-sitt-passord'), base = '/regnskap/avregning';
+  const hent = async (url, cookie = admin) => { const r = await call('GET', url, { cookie }); return { ...r, text: r.text.replace(/[\u00a0\u202f]/g, ' ') }; }, send = async (url, form = {}, cookie = admin) => { const r = await call('POST', url, { cookie, form }); return { ...r, text: r.text.replace(/[\u00a0\u202f]/g, ' ') }; };
+  const last = (data, navn = 'Avr-1.pdf', cookie = admin) => call('POST', base + '/fil', { cookie, data, headers: { 'x-navn': encodeURIComponent(navn) } });
+  const [a, b] = [(await send('/kostnader/ny', { reg: 'EF 11111' })).to, (await send('/kostnader/ny', { reg: 'EF 22222' })).to].map(x => x.split('/').pop());
+  const inn = async (id, mm = '02') => (await hent(`/regnskap/${id}?aar=2031`)).text.match(new RegExp(`name="inn-${mm}"[^>]*value="([^"]*)"`))[1];
+  await send('/regnskap/' + a, { aar: '2031', 'inn-02': '100' });
+  const fil = lagAvregning({ nr: '501', turer: [['EF11111', 2750.5], ['EF22222', 7000], ['EF99999', 40]] });
+  assert.equal((await last(fil)).status, 200); let r = await last(fil, 'kopi.pdf'); assert.equal(r.status, 409); assert.match(r.text, /501 ligger her fra før/);
+  assert.equal((await last(fil, 'x.exe')).status, 400); assert.equal((await last(Buffer.from('%PDF-'), 'skann.pdf')).status, 400);
+  let s = (await hent(base)).text; const id = s.match(/avregning\/(\d+)\/godkjenn/)[1];
+  assert.match(s, /EF 11111<\/td><td>2 750,50 kr<\/td><td>Fra før 100 kr. Blir <strong>2 850,50 kr/); assert.match(s, /EF99999<\/td><td>40 kr<\/td><td><span class="off">Ikke i Bilkostnader/); assert.match((await hent('/regnskap')).text, /1 venter på godkjenning/);
+  assert.equal(await inn(b), '', 'ingenting legges inn før godkjenning');
+  r = await send(`${base}/${id}/godkjenn`); assert.match(r.text, /501 er lagt inn på 2 biler/); assert.match(r.text, /Ikke lagt inn: 40 kr/); assert.deepEqual([await inn(a), await inn(b)], ['2850,5', '7000']);
+  assert.equal((await send(`${base}/${id}/godkjenn`)).status, 409); assert.equal((await send(`${base}/${id}/fjern`)).status, 409); assert.equal(await inn(b), '7000');
+  assert.match((await hent(`/regnskap/${b}?aar=2031`)).text, /Avregninger 2031<\/h2>.*Avr-1\.pdf<\/a><span class="muted">Februar 2031<\/span><strong>7 000 kr/); assert.doesNotMatch((await hent(`/regnskap/${b}?aar=2030`)).text, /Avr-1\.pdf/);
+  r = await hent(`${base}/${id}/fil`); assert.deepEqual(r.raw, fil); assert.match(r.headers['content-disposition'], /^attachment/);
+  // Beløp uten bil krever et valg, og legges til det som står der fra før.
+  await last(lagAvregning({ nr: '502', turer: [['', 100.01]] }), 'Maut.pdf'); const id2 = (await hent(base)).text.match(/avregning\/(\d+)\/godkjenn/)[1];
+  r = await send(`${base}/${id2}/godkjenn`); assert.equal(r.status, 400); assert.match(r.text, /Velg hvor beløpet uten bil/);
+  await send(`${base}/${id2}/godkjenn`, { uten: b }); assert.equal(await inn(b), '7100,01'); await send(`${base}/${id2}/angre`); assert.equal(await inn(b), '7000');
+  const antall = (await hent('/kostnader')).text.match(/name="inn-\d+"/g).length; r = await send(`${base}/${id2}/godkjenn`, { uten: 'del' }); assert.match(r.text, new RegExp(`lagt inn på ${antall} bil`)); await send(`${base}/${id2}/angre`);
+  assert.match((await send(`${base}/${id2}/fjern`)).text, /502 er fjernet/);
+  await stop(); await start(); await send(`${base}/${id}/angre`); assert.deepEqual([await inn(a), await inn(b)], ['100', '']); assert.equal((await send(`${base}/${id}/angre`)).status, 409);
+  for (const u of [base, `${base}/${id}/fil`]) assert.equal((await hent(u, bruker)).status, 403); assert.equal((await last(fil, 'a.pdf', bruker)).status, 403); assert.equal((await send(`${base}/${id}/godkjenn`, {}, bruker)).status, 403);
+  assert.equal((await call('GET', base)).to, '/logg-inn'); assert.equal((await hent(`${base}/999/fil`)).status, 404); assert.equal((await hent(`${base}/${id}/angre`)).status, 404);
+  await send(`${base}/${id}/fjern`); for (const x of [a, b]) await send(`/kostnader/${x}/slett`);
 });
 
 test('opplastingen forteller hvor filene havnet', () => {
