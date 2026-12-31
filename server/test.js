@@ -576,9 +576,15 @@ test('avregning: godkjennes før beløpene legges på bilene, og kan angres', as
   assert.equal((await last(fil)).status, 200); let r = await last(fil, 'kopi.pdf'); assert.equal(r.status, 409); assert.match(r.text, /501 ligger her fra før/);
   assert.equal((await last(fil, 'x.exe')).status, 400); assert.equal((await last(Buffer.from('%PDF-'), 'skann.pdf')).status, 400);
   let s = (await hent(base)).text; const id = s.match(/avregning\/(\d+)\/godkjenn/)[1];
-  assert.match(s, /EF 11111<\/td><td>2 750,50 kr<\/td><td>Fra før 100 kr. Blir <strong>2 850,50 kr/); assert.match(s, /EF99999<\/td><td>40 kr<\/td><td><span class="off">Ikke i Bilkostnader/); assert.match((await hent('/regnskap')).text, /1 venter på godkjenning/);
+  assert.match(s, /EF 11111<\/td><td>2 750,50 kr<\/td><td><label[^>]*>Du har ført 100 kr fra før.*Bytt til 2 750,50 kr.*Legg sammen: 2 850,50 kr.*Behold 100 kr/); assert.match(s, /EF99999<\/td><td>40 kr<\/td><td><span class="off">Ikke i Bilkostnader/); assert.match((await hent('/regnskap')).text, /1 venter på godkjenning/);
   assert.equal(await inn(b), '', 'ingenting legges inn før godkjenning');
-  r = await send(`${base}/${id}/godkjenn`); assert.match(r.text, /501 er lagt inn på 2 biler/); assert.match(r.text, /Ikke lagt inn: 40 kr/); assert.deepEqual([await inn(a), await inn(b)], ['2850,5', '7000']);
+  r = await send(`${base}/${id}/godkjenn`); assert.equal(r.status, 400); assert.match(r.text, /EF 11111 har et annet beløp i februar 2031/); assert.deepEqual([await inn(a), await inn(b)], ['100', ''], 'ingenting endres uten valg');
+  // Bytt og behold kan angres. Et likt beløp telles bare én gang.
+  await send(`${base}/${id}/godkjenn`, { 'valg-EF11111': 'erstatt' }); assert.deepEqual([await inn(a), await inn(b)], ['2750,5', '7000']); await send(`${base}/${id}/angre`); assert.deepEqual([await inn(a), await inn(b)], ['100', '']);
+  r = await send(`${base}/${id}/godkjenn`, { 'valg-EF11111': 'behold' }); assert.match(r.text, /Ikke lagt inn: 2 790,50 kr/); await send(`${base}/${id}/angre`); assert.equal(await inn(a), '100');
+  await send('/regnskap/' + b, { aar: '2031', 'inn-02': '7 000' }); assert.match((await hent(base)).text, /Står der fra før. Telles bare én gang/);
+  await send(`${base}/${id}/godkjenn`, { 'valg-EF11111': 'behold' }); assert.equal(await inn(b), '7000'); await send(`${base}/${id}/angre`); assert.equal(await inn(b), '7000'); await send('/regnskap/' + b, { aar: '2031', 'inn-02': '' });
+  r = await send(`${base}/${id}/godkjenn`, { 'valg-EF11111': 'legg' }); assert.match(r.text, /501 er lagt inn på 2 biler/); assert.match(r.text, /Ikke lagt inn: 40 kr/); assert.deepEqual([await inn(a), await inn(b)], ['2850,5', '7000']);
   assert.equal((await send(`${base}/${id}/godkjenn`)).status, 409); assert.equal((await send(`${base}/${id}/fjern`)).status, 409); assert.equal(await inn(b), '7000');
   assert.match((await hent(`/regnskap/${b}?aar=2031`)).text, /Avregninger 2031<\/h2>.*Avr-1\.pdf<\/a><span class="muted">Februar 2031<\/span><strong>7 000 kr/); assert.doesNotMatch((await hent(`/regnskap/${b}?aar=2030`)).text, /Avr-1\.pdf/);
   r = await hent(`${base}/${id}/fil`); assert.deepEqual(r.raw, fil); assert.match(r.headers['content-disposition'], /^attachment/);

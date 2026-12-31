@@ -322,7 +322,7 @@ function settlementPage(me, waiting, done, trucks, { error = '', ok = '' } = {})
   const act = (s, what, label, cls = '') => `<form method="post" action="/regnskap/avregning/${s.id}/${what}"><button${cls} aria-label="${label} avregning ${esc(s.nr)}">${label}</button></form>`;
   const pending = waiting.map(s => {
     const rows = s.lines.filter(l => l.reg).map(l => { const t = trucks.find(x => regKey(x.reg) === l.reg), before = t?.income[s.month] || 0;
-      return `<tr><td>${esc(t ? t.reg : l.reg)}</td><td>${krOre(l.amount)}</td><td>${t ? before ? `Fra før ${krOre(before)}. Blir <strong>${krOre(Math.round((before + l.amount) * 100) / 100)}</strong>` : 'Legges inn som innkjørt' : '<span class="off">Ikke i Bilkostnader. Tas ikke med.</span>'}</td></tr>`; }).join('');
+      return `<tr><td>${esc(t ? t.reg : l.reg)}</td><td>${krOre(l.amount)}</td><td>${t ? !before ? 'Legges inn som innkjørt' : before === l.amount ? 'Står der fra før. Telles bare én gang.' : `<label for="v-${s.id}-${l.reg}">Du har ført ${krOre(before)} fra før</label><select id="v-${s.id}-${l.reg}" name="valg-${l.reg}" required><option value="">Velg</option><option value="erstatt">Bytt til ${krOre(l.amount)}</option><option value="legg">Legg sammen: ${krOre(Math.round((before + l.amount) * 100) / 100)}</option><option value="behold">Behold ${krOre(before)}</option></select>` : '<span class="off">Ikke i Bilkostnader. Tas ikke med.</span>'}</td></tr>`; }).join('');
     const rest = s.lines.find(l => !l.reg);
     return `<section class="card smal"><h2>Avregning ${esc(s.nr)}, ${monthName(s.month).toLowerCase()}</h2><p class="muted"><a href="/regnskap/avregning/${s.id}/fil">${esc(s.name)}</a>. Total ${krOre(s.total)} uten mva.</p>
 <form method="post" action="/regnskap/avregning/${s.id}/godkjenn">${rows ? `<div class="wrap"><table><thead><tr><th>Bil</th><th>Beløp</th><th>${esc(monthName(s.month))}</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}
@@ -378,11 +378,13 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     CREATE TABLE IF NOT EXISTS truck_diesel (truck_id INTEGER NOT NULL REFERENCES trucks(id) ON DELETE CASCADE, month TEXT NOT NULL, amount REAL NOT NULL, PRIMARY KEY (truck_id, month));
     CREATE TABLE IF NOT EXISTS settlements (id INTEGER PRIMARY KEY, nr TEXT NOT NULL UNIQUE, month TEXT NOT NULL, total REAL NOT NULL, name TEXT NOT NULL, approved INTEGER NOT NULL DEFAULT 0, data BLOB NOT NULL);
     CREATE TABLE IF NOT EXISTS settlement_lines (settlement_id INTEGER NOT NULL REFERENCES settlements(id) ON DELETE CASCADE, reg TEXT NOT NULL, amount REAL NOT NULL, PRIMARY KEY (settlement_id, reg));
-    CREATE TABLE IF NOT EXISTS settlement_posts (settlement_id INTEGER NOT NULL REFERENCES settlements(id) ON DELETE CASCADE, truck_id INTEGER NOT NULL REFERENCES trucks(id) ON DELETE CASCADE, amount REAL NOT NULL, PRIMARY KEY (settlement_id, truck_id));
+    CREATE TABLE IF NOT EXISTS settlement_posts (settlement_id INTEGER NOT NULL REFERENCES settlements(id) ON DELETE CASCADE, truck_id INTEGER NOT NULL REFERENCES trucks(id) ON DELETE CASCADE, amount REAL NOT NULL, added REAL NOT NULL DEFAULT 0, PRIMARY KEY (settlement_id, truck_id));
     CREATE TABLE IF NOT EXISTS devices (id INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, created INTEGER NOT NULL, used INTEGER);`);
   const get = (sql, ...a) => db.prepare(sql).get(...a);
   const all = (sql, ...a) => db.prepare(sql).all(...a);
   const run = (sql, ...a) => db.prepare(sql).run(...a);
+
+  if (!all('PRAGMA table_info(settlement_posts)').some(c => c.name === 'added')) db.exec('ALTER TABLE settlement_posts ADD COLUMN added REAL NOT NULL DEFAULT 0');
 
   // Førstegangssiden finnes bare så lenge databasen er tom, og krever koden fra loggen.
   let setupCode = get('SELECT 1 AS x FROM users LIMIT 1') ? '' : crypto.randomBytes(12).toString('hex').match(/.{6}/g).join('-');
@@ -555,22 +557,30 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     if (what === 'angre') {
       if (!state) return show(409, { error: 'Avregningen er ikke lagt inn.' });
       together(() => {
-        for (const p of all('SELECT truck_id, amount FROM settlement_posts WHERE settlement_id = ?', s.id)) addIncome(p.truck_id, s.month, -p.amount);
+        for (const p of all('SELECT truck_id, added FROM settlement_posts WHERE settlement_id = ?', s.id)) addIncome(p.truck_id, s.month, -p.added);
         run('DELETE FROM settlement_posts WHERE settlement_id = ?', s.id); run('UPDATE settlements SET approved = 0 WHERE id = ?', s.id);
       });
       return show(200, { ok: `Avregning ${s.nr} er trukket fra igjen og venter på godkjenning.` });
     }
     if (state) return show(409, { error: `Avregning ${s.nr} er lagt inn fra før.` });
-    const sums = new Map(), add = (t, n) => sums.set(t.id, (sums.get(t.id) || 0) + n);
+    // amount er det avregningen sier, added er det som faktisk endres. De er ulike når beløpet er ført for hånd fra før.
+    const sums = new Map(), add = (t, amount, added = amount) => { const x = sums.get(t.id) || { amount: 0, added: 0 }; sums.set(t.id, { amount: x.amount + amount, added: x.added + added }); };
     for (const l of lines(s.id)) {
-      if (l.reg) { const t = trucks.find(x => regKey(x.reg) === l.reg); if (t) add(t, l.amount); continue; }
+      if (l.reg) { const t = trucks.find(x => regKey(x.reg) === l.reg); if (!t) continue;
+        const before = t.income[s.month] || 0, choice = f.get('valg-' + l.reg);
+        if (!before) add(t, l.amount);
+        else if (before === l.amount) add(t, l.amount, 0);
+        else if (choice === 'erstatt') add(t, l.amount, l.amount - before);
+        else if (choice === 'legg') add(t, l.amount);
+        else if (choice !== 'behold') return show(400, { error: `${t.reg} har et annet beløp i ${monthName(s.month).toLowerCase()} fra før. Velg hva som skal gjelde.` });
+        continue; }
       const to = f.get('uten'), one = trucks.find(t => String(t.id) === to);
       if (to === 'del' && trucks.length) del(l.amount, trucks.length).forEach((n, i) => add(trucks[i], n));
       else if (one) add(one, l.amount);
       else if (to !== 'nei') return show(400, { error: `Velg hvor beløpet uten bil i avregning ${s.nr} skal.` });
     }
     together(() => {
-      for (const [truck, n] of sums) { addIncome(truck, s.month, n); run('INSERT INTO settlement_posts (settlement_id, truck_id, amount) VALUES (?, ?, ?)', s.id, truck, n); }
+      for (const [truck, x] of sums) { addIncome(truck, s.month, x.added); run('INSERT INTO settlement_posts (settlement_id, truck_id, amount, added) VALUES (?, ?, ?, ?)', s.id, truck, x.amount, x.added); }
       run('UPDATE settlements SET approved = 1 WHERE id = ?', s.id);
     });
     show(200, { ok: `Avregning ${s.nr} er lagt inn på ${sums.size} ${sums.size === 1 ? 'bil' : 'biler'}.` });
