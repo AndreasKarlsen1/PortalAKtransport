@@ -723,7 +723,7 @@ test('drivstoff: leser kjøpsrapporter, og kjenner igjen samme fylling i arkivet
   const linje = ['900', '', 'EF 66661', '1234567890123456789', dagNr(2032, 2, 3, 0.4034722), 'Stasjon & Co', 'Blank Diesel, Liter', 100.5, 1500, 1875, 'NOK'];
   const a = lesFyllinger(lagXlsx([HODE, linje, linje, [...linje.slice(0, 6), 'Bilvask', '', 80, 100, 'NOK']]));
   assert.equal(a.andre, 1); assert.equal(a.fyllinger.length, 2); assert.notEqual(a.fyllinger[0].nokkel, a.fyllinger[1].nokkel, 'to like linjer er to fyllinger');
-  const { nokkel, ...x } = a.fyllinger[0]; assert.deepEqual(x, { faktura: '900', kort: '1234567890123456789', reg: 'EF66661', dag: '2032-02-03', vare: 'Blank Diesel, Liter', sted: 'Stasjon & Co', liter: 100.5, netto: 1500, brutto: 1875, valuta: 'NOK' });
+  const { nokkel, ...x } = a.fyllinger[0]; assert.deepEqual(x, { type: 'drivstoff', faktura: '900', kort: '1234567890123456789', reg: 'EF66661', dag: '2032-02-03', vare: 'Blank Diesel, Liter', sted: 'Stasjon & Co', liter: 100.5, netto: 1500, brutto: 1875, valuta: 'NOK' });
   // Arkivet har andre overskrifter, og bilnummeret under saldo.
   const arkiv = lesFyllinger(lagXlsx([['Fakturanummer', 'Inngående saldo', 'Sluttsaldo', 'Kortnummer', 'Trans dato', 'Sted', 'Beskrivelse', 'Antall liter', 'Netto_linjebeløp', 'Linjebeløp_ink_MVA', 'Valuta'], ['900', 'Firma AS', 'EF66661', ...linje.slice(3, 7), 100.50000000000001, 1500, 1875, 'NOK']]));
   assert.equal(arkiv.fyllinger[0].nokkel, nokkel); assert.equal(arkiv.fyllinger[0].reg, 'EF66661');
@@ -763,6 +763,24 @@ test('drivstoff: fordeles på bil og måned etter godkjenning, og kan angres', a
   await send(base + '/godkjenn', { ...valg, ['bil-' + a]: 'bytt' }); const side = async () => (await hent(`/regnskap/${a}?aar=2032`)).text; assert.match(await side(), /500 kr \(ført\)/); assert.equal((await rad(a, '03')).felt, '');
   await angre(); assert.match(await side(), /900 kr \(ført\)/); assert.equal((await rad(a, '03')).felt, '700');
   assert.match((await send(base + '/fjern')).text, /6 fyllinger er fjernet/); for (const id of [a, b]) await send(`/kostnader/${id}/slett`);
+});
+
+test('drivstoff: veiavgift i rapporten erstatter de faste avgiftene i måneden', async () => {
+  const admin = (await login(ADMIN, PW)).cookie, base = '/regnskap/drivstoff', send = (url, form = {}) => call('POST', url, { cookie: admin, form });
+  const hent = async url => (await call('GET', url, { cookie: admin })).text.replace(/[\u00a0\u202f]/g, ' ');
+  const id = (await send('/kostnader/ny', { reg: 'EF 66671' })).to.split('/').pop(); await send('/kostnader/' + id, { leasing: '1000', avgifter: '300', km: '1000', forbruk: '1', dieselpris: '20' });
+  await send('/regnskap/' + id, { aar: '2032', 'inn-02': '5000', 'diesel-02': '700', 'inn-03': '5000', 'diesel-03': '700' });
+  const linje = (vare, m, netto) => ['7', '', 'EF 66671', '11112222333344440009', dagNr(2032, m, 5), 'Sted', vare, 1, netto, netto, 'NOK'];
+  const data = lagXlsx([HODE, linje('Veiavgift', 2, 450), linje('AD-BLUE PUMPE', 2, 100), linje('Veiavgift', 3, 80), linje('Vask', 2, 999)]);
+  assert.deepEqual(JSON.parse((await call('POST', base + '/fil', { cookie: admin, data })).text), { ok: true, nye: 3, kjente: 0, andre: 1 });
+  const s = await hent(base); assert.match(s, /100 kr<br>Veiavgift: 530 kr/); assert.match(s, /Bytt ut de 700 kr som står der/, 'bare drivstoff i måneder med fyllinger byttes ut');
+  const r = await send(base + '/godkjenn', { ['bil-' + id]: 'bytt' }); assert.match(r.text, /3 linjer er lagt inn/); assert.match(r.text.replace(/[\u00a0\u202f]/g, ' '), /630 kr <span class="muted">\(veiavgift 530 kr\)/);
+  // Februar: 1 000 + 450 + 100. Mars: 1 000 + 80 + 700 som du har skrevet selv.
+  assert.match(await hent(`/regnskap/${id}?aar=2032`), /Fortjeneste så langt i 2032: 6 670 kr/);
+  // En ført måned har avgiftene fra før, og får veiavgiften i tillegg: 1 300 + 50 + 100 + 450.
+  await send(`/kostnader/${id}/maned`, { maned: '2032-02', km: '1000', diesel: '50', verksted: '0', bom: '0' });
+  assert.match(await hent(`/regnskap/${id}?aar=2032`), /Fortjeneste så langt i 2032: 6 320 kr/);
+  await send(base + '/angre', { id: (await hent(base)).match(/name="id" value="(\d+)"/)[1] }); await send(base + '/fjern'); await send(`/kostnader/${id}/slett`);
 });
 
 test('avregning: en fil som tar for lang tid, stopper ikke portalen', async () => {

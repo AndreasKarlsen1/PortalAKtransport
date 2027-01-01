@@ -47,10 +47,11 @@ function regnManed(m) {
 
 // Utgiftene til en bil i en måned: det som er ført, ellers bilens egen beregning, ellers den felles kostnaden per km.
 function utgift(bil, maned, felles, kmIAret) {
-  const fort = bil.months.find(m => m.month === maned);
-  if (fort) return { kr: regnManed(fort).sum + (bil.fuel?.[maned] || 0), kilde: 'ført' };
+  // Veiavgift fra rapporter kommer i tillegg til det som er ført, og erstatter det faste beløpet for avgifter i en beregnet måned.
+  const fort = bil.months.find(m => m.month === maned), vei = bil.toll?.[maned];
+  if (fort) return { kr: regnManed(fort).sum + (bil.fuel?.[maned] || 0) + (vei || 0), kilde: 'ført' };
   const c = regnKalkyle(bil.data);
-  if (c.sumPerKm > 0) return { kr: c.sum - c.diesel + dieselI(bil, maned).kr, kilde: 'beregnet' };
+  if (c.sumPerKm > 0) return { kr: c.sum - c.diesel + dieselI(bil, maned).kr + (vei === undefined ? 0 : vei - (bil.data.avgifter || 0)), kilde: 'beregnet' };
   return felles && kmIAret ? { kr: felles * kmIAret / 12, kilde: 'felles kostnad' } : { kr: null, kilde: '' };
 }
 

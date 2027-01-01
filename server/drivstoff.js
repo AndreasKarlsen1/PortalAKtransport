@@ -1,5 +1,5 @@
 'use strict';
-// Leser kjøpsrapporter for drivstoffkort (Excel): hver fylling med dato, kort, bil, liter og beløp uten mva.
+// Leser kjøpsrapporter for drivstoffkort (Excel): hver fylling og veiavgift med dato, kort, bil, liter og beløp uten mva.
 const zlib = require('node:zlib');
 
 const feil = tekst => Object.assign(new Error(tekst), { visible: true });
@@ -49,7 +49,7 @@ function lesArk(fil) {
 
 const tett = s => String(s ?? '').replace(/[^\p{L}\p{N}]/gu, '').toUpperCase();
 const erReg = s => /^[A-ZÆØÅ]{2}\d{4,5}$/.test(s);
-const DRIVSTOFF = /diesel|ad ?blue|bensin|gasoline|hvo/i;
+const DRIVSTOFF = /diesel|ad[ -]?blue|bensin|gasoline|hvo/i, VEIAVGIFT = /^veiavgift\b/i;
 const KOLONNER = { faktura: ['FAKTURANUMMER'], kort: ['KORTNUMMER'], tid: ['TRANSDATO'], vare: ['VARETEKST', 'BESKRIVELSE'], sted: ['STED'], liter: ['ANTALLLITER'], netto: ['NETTOLINJEBELØP'], brutto: ['LINJEBELØPINKMVA'], valuta: ['VALUTA'] };
 // Arkivet har bilnummeret under overskriftene for saldo. Derfor letes det i flere kolonner.
 const REGKOLONNER = ['BILREGNUMMER', 'BILKORTREGNR', 'KORTNAVN', 'INNGÅENDESALDO', 'SLUTTSALDO'];
@@ -64,13 +64,14 @@ function lesFyllinger(fil) {
     if (!r[k.faktura]) continue;
     const tall = id => Number(r[k[id]] || 0), vare = r[k.vare] || '', netto = tall('netto'), brutto = tall('brutto'), liter = tall('liter');
     const minutt = Math.round(Number(r[k.tid]) * 1440), valuta = (r[k.valuta] || '').toUpperCase();
-    if (!DRIVSTOFF.test(vare)) { andre++; continue; }
+    const vei = VEIAVGIFT.test(vare);
+    if (!vei && !DRIVSTOFF.test(vare)) { andre++; continue; }
     if (!(minutt > 36_526 * 1440 && minutt < 73_050 * 1440) || ![netto, brutto, liter].every(Number.isFinite) || !/^[A-Z]{3}$/.test(valuta)) throw feil('En av linjene i rapporten mangler dato, beløp eller valuta. Ingenting er lagt inn.');
     const kort = /^\d{8,24}$/.test(r[k.kort] || '') ? r[k.kort] : '';
     // Samme fylling kan stå i både rapporten og arkivet. To helt like linjer i samme fil er to fyllinger.
     const lik = [r[k.faktura], kort, minutt, liter.toFixed(2), netto.toFixed(2)].join('|'), nr = (like.get(lik) || 0) + 1;
     like.set(lik, nr);
-    fyllinger.push({ nokkel: `${lik}|${nr}`, faktura: r[k.faktura].slice(0, 30), kort, reg: regKol.map(c => tett(r[c])).find(erReg) || '', dag: new Date(Date.UTC(1899, 11, 30) + minutt * 60_000).toISOString().slice(0, 10), vare: vare.slice(0, 100), sted: (r[k.sted] || '').slice(0, 100), liter, netto, brutto, valuta });
+    fyllinger.push({ type: vei ? 'vei' : 'drivstoff', nokkel: `${lik}|${nr}`, faktura: r[k.faktura].slice(0, 30), kort, reg: regKol.map(c => tett(r[c])).find(erReg) || '', dag: new Date(Date.UTC(1899, 11, 30) + minutt * 60_000).toISOString().slice(0, 10), vare: vare.slice(0, 100), sted: (r[k.sted] || '').slice(0, 100), liter, netto, brutto, valuta });
   }
   if (!fyllinger.length) throw feil('Fant ingen fyllinger i filen.');
   return { fyllinger, andre };
