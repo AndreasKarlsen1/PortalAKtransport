@@ -3,6 +3,13 @@
   const $ = id => document.getElementById(id);
   const DAY = 1440;
   const NAMES = { D: 'Kjøring', W: 'Annet arbeid', A: 'Tilgjengelighet', R: 'Pause/hvile', U: 'Ikke registrert' };
+  const HELP = { D: 'Bilen kjører', W: 'Lasting, lossing, kontroll og annet arbeid', A: 'Venter, men må være klar til å kjøre', R: 'Fri fra alt arbeid' };
+  /* Reglene samlet slik føreren møter dem. Symbolet viser om det gjelder kjøring eller hvile. */
+  const CHECKS = [['Pause', 'R', ['pause'], '45 min etter 4 t 30 min kjøring'], ['Kjøring per dag', 'D', ['daglig kjøretid'], '9 t, to ganger i uken 10 t'], ['Døgnhvil', 'R', ['døgnhvil'], '11 t, kan kortes til 9 t'],
+    ['Kjøring per uke', 'D', ['ukentlig kjøretid', 'to ukers kjøretid'], '56 t, og 90 t på to uker'], ['Ukehvil', 'R', ['ukehvil', 'kompensasjon'], '45 t, kan kortes til 24 t']];
+  const icon = t => `<svg class="ico" aria-hidden="true"><use href="#i-${t}"/></svg>`;
+  const badge = t => `<span class="badge ${t}">${icon(t)}</span>`;
+  const ruleIcon = rule => (CHECKS.find(c => c[2].includes(rule)) || [0, 'U'])[1];
   const SEV = { MSI: ['Mest alvorlig', '!!!'], VSI: ['Svært alvorlig', '!!'], SI: ['Alvorlig', '!'], MI: ['Mindre alvorlig', '·'], OBS: ['Må vurderes', '?'] };
   const NATION = { 1: 'A', 6: 'B', 7: 'BG', 8: 'BIH', 9: 'BY', 10: 'CH', 11: 'CY', 12: 'CZ', 13: 'D', 14: 'DK', 15: 'E', 16: 'EST', 17: 'F', 18: 'FIN', 19: 'FL', 21: 'UK', 23: 'GR', 24: 'H', 25: 'HR', 26: 'I', 27: 'IRL', 28: 'IS', 30: 'L', 31: 'LT', 32: 'LV', 33: 'M', 35: 'MD', 36: 'MK', 37: 'N', 38: 'NL', 39: 'P', 40: 'PL', 41: 'RO', 43: 'RUS', 44: 'S', 45: 'SK', 46: 'SLO', 48: 'TR', 49: 'UA' };
   const PLACE = ['Start arbeidsdag', 'Slutt arbeidsdag', 'Start (manuelt)', 'Slutt (manuelt)', 'Start (antatt)', 'Slutt (antatt)', 'Start (GNSS)', 'Slutt (GNSS)'];
@@ -99,14 +106,14 @@
     withYear = parts(from).getUTCFullYear() !== parts(to - 1).getUTCFullYear();
     const within = (a, b) => a < to && b > from;
     const violations = res.violations.filter(v => within(v.from, v.to));
-    if (show !== 'alle' && !violations.some(v => v.sev === show)) show = 'alle';
+    if (show !== 'alle' && !violations.some(shown)) show = 'alle';
     const gaps = Regler.gaps(res.segs).filter(g => within(g.from, g.to));
     const ferries = Regler.ferries(d.conditions).filter(f => f.from < to && f.to >= from);
     current = { d, res, violations, gaps, ferries };
     const sum = t => res.segs.reduce((n, s) => n + (s.t === t ? Math.max(0, Math.min(to, s.e) - Math.max(from, s.s)) : 0), 0);
 
-    $('report').innerHTML = controls(d, res, from, to) + resultHtml(violations, sum, gaps, ferries) + weeksHtml(res, within, gaps) + ferriesHtml(res, ferries) + daysHtml(res, from, to, violations, gaps, ferries) +
-      '<h2 class="more-title">Flere detaljer</h2>' + restsHtml(res, within, gaps) + periodsHtml(res, within) + otherHtml(d, from, to) + notes();
+    $('report').innerHTML = controls(d, res, from, to) + jumpHtml(violations) + resultHtml(violations, sum, gaps, ferries) + weeksHtml(res, within, gaps) + ferriesHtml(res, ferries) + daysHtml(res, from, to, violations, gaps, ferries) +
+      '<h2 class="more-title" id="s-mer">Flere detaljer</h2>' + restsHtml(res, within, gaps) + periodsHtml(res, within) + otherHtml(d, from, to) + notes();
   }
 
   function controls(d, res, from, to) {
@@ -138,19 +145,37 @@
 
   const moreButton = (key, n, what) => `<button class="no-print all" data-all="${key}">Vis alle ${n} ${what}</button>`;
 
+  /* Filteret er enten en alvorlighet (MSI) eller en regel (r0–r4). */
+  const shown = v => show === 'alle' || (show[0] === 'r' ? CHECKS[show[1]][2].includes(v.rule) : v.sev === show);
+
+  const jumpHtml = list => `<nav class="jump no-print" aria-label="Gå til">${[['s-svar', 'Resultat'], list.length && ['s-feil', 'Brudd'], ['s-uker', 'Uke for uke'], ['s-dager', 'Dag for dag'], ['s-ferge', 'Ferge'], ['s-mer', 'Detaljer']].filter(Boolean).map(([id, l]) => `<button data-jump="${id}">${l}</button>`).join('')}</nav>`;
+
+  /* Regel for regel: hva er i orden, og hva må sjekkes. */
+  function checksHtml(list, gaps) {
+    return `<ul class="checks">${CHECKS.map(([name, t, rules, limit], i) => {
+      const hits = list.filter(v => rules.includes(v.rule)), bad = hits.filter(v => v.sev !== 'OBS').length, rest = hits.length - bad;
+      const text = [bad ? `${bad} brudd` : '', rest ? `${rest} må vurderes` : ''].filter(Boolean).join(', ') || (gaps.length ? 'Ingen funnet, men data mangler' : 'I orden');
+      const state = bad ? 'bad' : rest || gaps.length ? 'look' : 'good', mark = `<span class="mark">${state === 'good' ? icon('ok') : state === 'bad' ? '!' : '?'}</span>`;
+      const inner = `${badge(t)}<span class="what"><b>${name}</b><small>${limit}</small></span><span class="state">${mark}<span class="txt">${text}</span></span>`;
+      return `<li class="${state}">${hits.length ? `<button data-show="r${i}" aria-pressed="${show === 'r' + i}">${inner}</button>` : `<div>${inner}</div>`}</li>`;
+    }).join('')}</ul>`;
+  }
+
   /* Svaret først: hvor mange mulige brudd, og hva de er. */
   function resultHtml(list, sum, gaps, ferries) {
     const obs = list.filter(v => v.sev === 'OBS').length, n = list.length - obs;
     const worst = list.filter(v => v.sev === 'MSI' || v.sev === 'VSI').length;
     const title = n ? `${n} ${n === 1 ? 'mulig' : 'mulige'} brudd` : 'Fant ingen brudd';
     const text = [n && worst ? (n === 1 ? 'Det regnes som svært alvorlig.' : `${worst} av dem regnes som svært ${worst === 1 ? 'alvorlig' : 'alvorlige'}.`) : '', obs ? `${obs} forhold må vurderes.` : '', !n && !obs ? (gaps.length ? 'Men deler av perioden mangler data og er ikke kontrollert.' : 'Kjøring, pauser og hvile er innenfor reglene som kontrolleres.') : ''].filter(Boolean).join(' ');
-    const fact = (t, l) => `<div><dt>${l}</dt><dd>${tid(sum(t))}</dd></div>`;
+    const fact = (t, l, n, more = '') => `<div>${badge(t)}<dt>${l}</dt><dd>${n}${more ? `<small>${more}</small>` : ''}</dd></div>`;
+    const unknown = sum('U'), asRest = options.unknownAsRest ? unknown : 0;
     const chip = (k, l, c) => `<button data-show="${k}" aria-pressed="${show === k}">${l} <b>${c}</b></button>`;
     const groups = ORDER.map(s => [s, list.filter(v => v.sev === s)]).filter(g => g[1].length);
     const chips = groups.length > 1 ? `<div class="chips no-print" role="group" aria-label="Vis brudd etter alvorlighet">${chip('alle', 'Alle', list.length)}${groups.map(([s, g]) => chip(s, SEV[s][0], g.length)).join('')}</div>` : '';
-    return `<section class="result ${n ? 'bad' : obs || gaps.length ? 'look' : 'good'}"><h2>${title}</h2>${text ? `<p>${text}</p>` : ''}${gapHtml(gaps)}
-      <dl class="facts">${fact('D', 'Kjøring')}${fact('W', 'Annet arbeid')}${fact('A', 'Tilgjengelighet')}<div><dt>Ferge/tog</dt><dd>${ferries.length} ${ferries.length === 1 ? 'tur' : 'turer'}</dd></div></dl></section>` +
-      (list.length ? `<section><h2>${n ? 'Hva er feil?' : 'Hva bør sjekkes?'}</h2>${chips}<div class="cards">${groups.filter(g => show === 'alle' || g[0] === show).flatMap(g => g[1]).map(card).join('')}</div></section>` : '');
+    return `<section id="s-svar" class="result ${n ? 'bad' : obs || gaps.length ? 'look' : 'good'}"><h2>${title}</h2>${text ? `<p>${text}</p>` : ''}${gapHtml(gaps)}
+      ${checksHtml(list, gaps)}</section>
+      <section><h2>Tid i perioden</h2><dl class="facts">${fact('D', 'Kjøring', tid(sum('D')))}${fact('W', 'Annet arbeid', tid(sum('W')))}${fact('A', 'Tilgjengelighet', tid(sum('A')))}${fact('R', 'Pause/hvile', dogn(sum('R') + asRest), asRest ? `${dogn(asRest)} er ikke registrert, men regnet som hvile` : '')}${unknown && !asRest ? fact('U', 'Ikke registrert', dogn(unknown)) : ''}${fact('F', 'Ferge/tog', `${ferries.length} ${ferries.length === 1 ? 'tur' : 'turer'}`)}</dl></section>` +
+      (list.length ? `<section id="s-feil"><h2>${n ? 'Hva er feil?' : 'Hva bør sjekkes?'}</h2>${chips}${show[0] === 'r' ? `<p class="only">Viser bare <b>${CHECKS[show[1]][0].toLowerCase()}</b>. <button data-show="alle">Vis alle</button></p>` : ''}<div class="cards">${groups.flatMap(g => g[1]).filter(shown).map(card).join('')}</div></section>` : '');
   }
 
   /* Lange hull regnes som hvile, og må derfor ikke se ut som godkjent tid. */
@@ -159,7 +184,7 @@
 
   function card(v) {
     const f = forklar(v, fSpan), t = v.at || v.from;
-    return `<article class="card ${v.sev}">${sev(v.sev)}<h3>${esc(f.tittel)}</h3><p class="when">${fLong(t)}${v.at ? ', grensen passert kl. ' + fTime(v.at) : ''}</p>
+    return `<article class="card ${v.sev}"><div class="card-top">${badge(ruleIcon(v.rule))}${sev(v.sev)}</div><h3>${esc(f.tittel)}</h3><p class="when">${fLong(t)}${v.at ? ', grensen passert kl. ' + fTime(v.at) : ''}</p>
       <p>${esc(f.hva)}${f.avvik ? ` <b>${f.avvik}.</b>` : ''}</p>${v.unsure ? '<p class="muted">Noe av tiden mangler registrering. Sjekk mot andre opplysninger.</p>' : ''}
       <div class="foot"><button class="no-print" data-go="${t}">Se dagen</button><details><summary>Hva er regelen?</summary><p>${esc(f.regel)}</p><p class="muted">${v.art} i forordning 561/2006</p></details></div></article>`;
   }
@@ -167,10 +192,11 @@
   function weeksHtml(res, within, gaps) {
     const inGap = w => gaps.some(g => g.from <= w.from && g.to >= w.to), touch = w => gaps.some(g => g.from < w.to && g.to > w.from);
     const rest = w => (inGap(w) ? 'Ingen data, ikke kontrollert' : touch(w) ? 'Mangler data i deler av uken, ukehvilen er usikker' : w.regular ? 'Lang ukehvil, minst 45 t' : w.reduced ? `Kort ukehvil, ${tid(w.reduced.rest)}` : w.uncertain || !w.complete ? 'Ukehvilen kan ikke avgjøres, filen mangler data' : 'Fant ingen ukehvil');
-    const meter = (v, max, l) => `<div class="meter${v > max ? ' over' : ''}"><span>${l}</span><i aria-hidden="true"><b style="width:${Math.min(100, v / max * 100)}%"></b></i><span><strong>${tid(v)}</strong> av ${tid(max)}${v > max ? ', over grensen' : ''}</span></div>`;
+    const ok = w => !inGap(w) && !touch(w) && (w.regular || w.reduced);
+    const meter = (v, max, l) => `<div class="meter${v > max ? ' over' : ''}"><span>${icon('D')}${l}</span><i aria-hidden="true"><b style="width:${Math.min(100, v / max * 100)}%"></b></i><span><strong>${tid(v)}</strong> av ${tid(max)}${v > max ? ', over grensen' : ''}</span></div>`;
     const rows = res.weeks.filter(w => within(w.from, w.to)).reverse().map(w => `<article class="week"><div><h3>Uke ${weekNo(w.from)}</h3><p class="muted">${fDay(w.from)} – ${fDay(w.to - 1)}${w.complete ? '' : '<br>Filen dekker bare deler av uken'}</p></div>
-      <div>${meter(w.drive, 56 * 60, 'Kjøring')}${w.fortnight === undefined ? '' : meter(w.fortnight, 90 * 60, 'Med uken før')}</div><p>${rest(w)}</p></article>`);
-    return `<section><h2>Uke for uke</h2>${(allWeeks ? rows : rows.slice(0, 6)).join('')}${!allWeeks && rows.length > 6 ? moreButton('weeks', rows.length, 'ukene') : ''}</section>`;
+      <div>${meter(w.drive, 56 * 60, 'Kjøring')}${w.fortnight === undefined ? '' : meter(w.fortnight, 90 * 60, 'Med uken før')}</div><p class="wrest">${badge(ok(w) ? 'R' : 'U')}<span>${rest(w)}</span></p></article>`);
+    return `<section id="s-uker"><h2>Uke for uke</h2>${(allWeeks ? rows : rows.slice(0, 6)).join('')}${!allWeeks && rows.length > 6 ? moreButton('weeks', rows.length, 'ukene') : ''}</section>`;
   }
 
   /* Ferge og tog: turene føreren har registrert, og om hvilen om bord ble avbrutt. */
@@ -183,7 +209,7 @@
       const b = ferryRest(res, f), lost = b ? b.cuts.reduce((n, c) => n + c[1] - c[0], 0) : 0;
       return `<tr><td class="when">${weekday(f.from)}. ${fDate(f.from)}</td><td class="when">${f.noStart ? 'Ikke registrert' : fTime(f.from)}</td><td class="when">${f.noEnd ? 'Ikke registrert' : (fDate(f.to) === fDate(f.from) ? '' : weekday(f.to) + '. ') + fTime(f.to)}</td><td class="num">${f.noEnd || f.noStart ? '–' : tid(f.to - f.from)}</td><td>${on || '–'}</td><td>${b ? `Ja, ${tid(b.rest)} hvil med ${tid(lost)} avbrudd` : ''}</td></tr>`;
     });
-    return `<section><h2>Ferge og tog</h2>${rows.length ? `<p class="muted">Turer føreren har registrert i fartsskriveren.</p>${table(['Dato', 'Start', 'Slutt', '>Varighet', 'Registrert om bord', 'Avbrutt hvil godtatt'], allFerries ? rows : rows.slice(0, 6))}${!allFerries && rows.length > 6 ? moreButton('ferries', rows.length, 'turene') : ''}` : '<p>Ingen ferge eller tog er registrert i perioden.</p>'}
+    return `<section id="s-ferge"><h2>${badge('F')}Ferge og tog</h2>${rows.length ? `<p class="muted">Turer føreren har registrert i fartsskriveren.</p>${table(['Dato', 'Start', 'Slutt', '>Varighet', 'Registrert om bord', 'Avbrutt hvil godtatt'], allFerries ? rows : rows.slice(0, 6))}${!allFerries && rows.length > 6 ? moreButton('ferries', rows.length, 'turene') : ''}` : '<p>Ingen ferge eller tog er registrert i perioden.</p>'}
       <p class="notes">Føreren må selv velge ferge/tog i fartsskriveren. Turer uten dette vises ikke her. Kortet har plass til et begrenset antall, så eldre turer kan mangle. Avbrutt hvil er bare lov når føreren har køye tilgjengelig, og det kan ikke filen vise.</p></section>`;
   }
 
@@ -193,34 +219,36 @@
     for (let a = Regler.dayStart(Math.max(from, res.start), options.zone); a < Math.min(to, res.end);) {
       const b = Regler.dayStart(a + DAY + 720, options.zone), len = b - a;
       while (i < res.segs.length && res.segs[i].e <= a) i++;
-      let bars = '', drive = 0;
+      let bars = '', ute = 0;
+      const t = { D: 0, W: 0, A: 0 }, empty = gaps.some(g => g.from <= a && g.to >= b);
       for (let k = i; k < res.segs.length && res.segs[k].s < b; k++) {
         const s = res.segs[k], x = Math.max(a, s.s), y = Math.min(b, s.e);
-        if (s.t === 'D' && !s.ute) drive += y - x;
-        bars += `<span class="seg ${s.t}" style="left:${(x - a) / len * 100}%;width:${(y - x) / len * 100}%" data-tip="${label(s)}\n${fTime(s.s)}–${fTime(s.e)} (${tid(s.e - s.s)})"></span>`;
+        if (s.t === 'D' && s.ute) ute += y - x; else if (s.t in t) t[s.t] += y - x;
+        const wide = (y - x) / len >= 0.015, sign = s.t === 'U' ? (options.unknownAsRest && !gaps.some(g => g.from < y && g.to > x) ? 'R' : 'U') : s.t;
+        bars += `<span class="seg ${s.t}" style="left:${(x - a) / len * 100}%;width:${(y - x) / len * 100}%" data-tip="${label(s)}\n${fTime(s.s)}–${fTime(s.e)} (${tid(s.e - s.s)})">${wide ? icon(sign) : ''}</span>`;
       }
       const boats = ferries.filter(f => f.from < b && (f.to > a || f.from >= a));
       for (const f of boats) bars += `<span class="seg F" style="left:${(Math.max(a, f.from) - a) / len * 100}%;width:${Math.max(0, Math.min(b, f.to) - Math.max(a, f.from)) / len * 100}%" data-tip="Ferge/tog\n${ferryText(f)}"></span>`;
       const hits = violations.filter(v => { const t = v.at || v.from; return t >= a && t < b; });
       if (onlyHits && !hits.length) hidden++;
-      else out.push(`<details class="day" data-from="${a}" data-to="${b}"><summary><span class="date">${weekday(a)}. ${fDay(a)}</span><span class="bar" aria-hidden="true">${bars}</span><span class="sum">${drive ? 'Kjørte ' + tid(drive) : gaps.some(g => g.from <= a && g.to >= b) ? 'Ingen data' : 'Ingen kjøring'}${boats.length ? '<small>Ferge/tog</small>' : ''}</span><span class="hits">${hits.length ? hits.length + ' å se på' : ''}</span></summary>
+      else out.push(`<details class="day" data-from="${a}" data-to="${b}"><summary><span class="date">${weekday(a)}. ${fDay(a)}</span><span class="bar" aria-hidden="true">${bars}</span><span class="sum">${Object.keys(t).filter(k => t[k]).map(k => `<span class="amount ${k}" title="${NAMES[k]}">${icon(k)}<span class="sr">${NAMES[k]} </span>${tid(t[k])}</span>`).join('') || (ute ? '' : empty ? 'Ingen data' : 'Ingen arbeid')}${ute ? `<small>${tid(ute)} kjøring utenfor reglene</small>` : ''}${boats.length ? `<span class="amount F">${icon('F')}Ferge/tog</span>` : ''}</span><span class="hits">${hits.length ? `<span class="flag">${hits.length} å se på</span>` : ''}</span></summary>
         <div class="open">${boats.map(f => `<p><b>Ferge/tog</b> ${ferryText(f)}</p>`).join('')}${hits.map(v => `<p>${sev(v.sev)}: ${esc(forklar(v, fSpan).tittel)}</p>`).join('')}<div class="list"></div></div></details>`);
       a = b;
     }
     out.reverse();
     const total = out.length, cut = !allDays && !onlyHits && total > 31;
     if (cut) out.length = 28;
-    const legend = Object.keys(NAMES).map(k => `<span><i class="${k}"></i>${NAMES[k]}</span>`).join('') + '<span><i class="F"></i>Ferge/tog</span>';
+    const legend = Object.keys(NAMES).map(k => `<li>${badge(k)}<span><b>${NAMES[k]}</b><small>${HELP[k] || (options.unknownAsRest ? 'Kortet var ute. Regnes som hvile' : 'Kortet var ute')}</small></span></li>`).join('') + `<li>${badge('F')}<span><b>Ferge/tog</b><small>Strek øverst på linjen</small></span></li>`;
     const axis = '<div class="axis" aria-hidden="true"><span class="ticks">' + [0, 3, 6, 9, 12, 15, 18, 21, 24].map(h => `<span>${pad(h)}</span>`).join('') + '</span></div>';
     const any = violations.length ? `<label class="check no-print"><input type="checkbox" data-hits${onlyHits ? ' checked' : ''}><span>Vis bare dager med noe å se på</span></label>` : '';
-    return `<section><h2>Dag for dag</h2><p class="muted">Hver linje er ett døgn fra kl. 00 til 24. Trykk på en dag for å se klokkeslettene.</p>${any}<div class="legend">${legend}</div><div class="days">${axis}${out.join('') || '<p class="muted">Ingen dager å vise i perioden.</p>'}</div>${cut ? moreButton('days', total, 'dagene') : ''}${hidden ? `<p class="muted">${hidden} ${hidden === 1 ? 'dag' : 'dager'} uten funn er skjult.</p>` : ''}</section>`;
+    return `<section id="s-dager"><h2>Dag for dag</h2><p class="muted">Hver linje er ett døgn fra kl. 00 til 24. Trykk på en dag for å se klokkeslettene.</p><ul class="legend" aria-label="Hva symbolene betyr">${legend}</ul>${any}<div class="days">${axis}${out.join('') || '<p class="muted">Ingen dager å vise i perioden.</p>'}</div>${cut ? moreButton('days', total, 'dagene') : ''}${hidden ? `<p class="muted">${hidden} ${hidden === 1 ? 'dag' : 'dager'} uten funn er skjult.</p>` : ''}</section>`;
   }
 
   const label = s => NAMES[s.t] + (s.ute ? ' (utenfor reglene)' : '') + (s.crew ? ' – to førere' : '') + (s.co ? ', medfører' : '') + (s.manual ? ' – lagt inn for hånd' : '');
 
   function dayList(el) {
     const a = +el.dataset.from, b = +el.dataset.to;
-    const rows = current.res.segs.filter(s => s.e > a && s.s < b).map(s => `<tr><td class="when">${fTime(Math.max(a, s.s))}–${s.e >= b ? '24:00' : fTime(s.e)}</td><td>${label(s)}</td><td class="num">${tid(Math.min(b, s.e) - Math.max(a, s.s))}</td></tr>`);
+    const rows = current.res.segs.filter(s => s.e > a && s.s < b).map(s => `<tr><td class="when">${fTime(Math.max(a, s.s))}–${s.e >= b ? '24:00' : fTime(s.e)}</td><td class="act">${badge(s.t)}${label(s)}</td><td class="num">${tid(Math.min(b, s.e) - Math.max(a, s.s))}</td></tr>`);
     el.querySelector('.list').innerHTML = table(['Klokkeslett', 'Hva', '>Hvor lenge'], rows);
   }
 
@@ -291,7 +319,14 @@
   });
   $('report').addEventListener('click', e => {
     const chip = e.target.closest('[data-show]');
-    if (chip) { show = chip.dataset.show; render(); document.querySelector(`[data-show="${show}"]`)?.focus({ preventScroll: true }); return; }
+    if (chip) {
+      const rule = chip.closest('.checks');
+      show = rule && show === chip.dataset.show ? 'alle' : chip.dataset.show; render();
+      if (rule && show !== 'alle') $('s-feil').scrollIntoView({ block: 'start' });
+      document.querySelector(`[data-show="${show}"]`)?.focus({ preventScroll: true }); return;
+    }
+    const jump = e.target.closest('[data-jump]');
+    if (jump) { $(jump.dataset.jump)?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); return; }
     const more = e.target.closest('[data-all]');
     if (more) { if (more.dataset.all === 'weeks') allWeeks = true; else if (more.dataset.all === 'ferries') allFerries = true; else allDays = true; render(); return; }
     const b = e.target.closest('[data-go]');
