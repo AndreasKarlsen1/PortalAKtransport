@@ -686,7 +686,7 @@ test('avregning: beløp på et tidligere registreringsnummer legges på bilen sl
   await send(`${base}/${id}/angre`); await send(`${base}/${id}/fjern`); assert.match((await send(`/kostnader/${a}/tidligere`, { former: '' })).text, /er fjernet/); for (const x of [a, b]) await send(`/kostnader/${x}/slett`);
 });
 
-test('avregning: hentes fra e-posten med bare lesetilgang, og én gang', async () => {
+test('avregning: hentes fra e-posten uten å endre noe der, og én gang', async () => {
   const admin = (await login(ADMIN, PW)).cookie, bruker = await activeUser(admin, 'Epost', 'epost@eksempel.no', 'epost-sitt-passord'), base = '/regnskap/avregning';
   const side = async () => (await call('GET', base, { cookie: admin })).text, gjor = (what, form = {}, cookie = admin) => call('POST', `${base}/epost/${what}`, { cookie, form });
   const client = '11111111-2222-3333-4444-555555555555', tenant = '66666666-7777-8888-9999-000000000000';
@@ -714,7 +714,7 @@ test('avregning: hentes fra e-posten med bare lesetilgang, og én gang', async (
   const svar = (q, cookie = admin) => call('GET', `${base}/epost/svar?${new URLSearchParams(q)}`, { cookie });
   const koble = async () => { const t = (await gjor('koble', { client, tenant })).text, q = new URL(t.match(/href="(https:\/\/login\.microsoftonline\.com\/[^"]+)"/)[1].replaceAll('&amp;', '&')); ms.bevis = q.searchParams.get('code_challenge'); ms.retur = q.searchParams.get('redirect_uri'); return q; };
   let r, q = await koble(), state = q.searchParams.get('state');
-  assert.equal(q.pathname, `/${tenant}/oauth2/v2.0/authorize`); assert.equal(q.searchParams.get('scope'), 'offline_access https://graph.microsoft.com/Mail.Read'); assert.equal(q.searchParams.get('client_id'), client); assert.match(ms.retur, /^https:\/\/[^/]+\/regnskap\/avregning\/epost\/svar$/);
+  assert.equal(q.pathname, `/${tenant}/oauth2/v2.0/authorize`); assert.equal(q.searchParams.get('scope'), 'offline_access https://graph.microsoft.com/Mail.Read https://graph.microsoft.com/Mail.Send'); assert.equal(q.searchParams.get('client_id'), client); assert.match(ms.retur, /^https:\/\/[^/]+\/regnskap\/avregning\/epost\/svar$/);
   // Et svar som ikke hører til innloggingen, gir ingenting, og et svar gjelder bare én gang.
   assert.equal((await svar({ code: 'k', state: 'feil' })).status, 400); assert.equal((await svar({ code: 'k' })).status, 400); assert.equal(ms.kall.length, 0);
   assert.equal((await svar({ code: 'k', state }, bruker)).status, 403); assert.equal((await svar({ code: 'k', state }, '')).status, 303); assert.equal(ms.kall.length, 0);
@@ -826,6 +826,34 @@ test('avregning: en fil som tar for lang tid, stopper ikke portalen', async () =
 test('opplastingen forteller hvor filene havnet', () => {
   assert.deepEqual(oppsummer([{ navn: 'a', mappe: 'Ola', ny: true }, { navn: 'b', mappe: 'Ola', ny: true }, { navn: 'c', mappe: 'Ola', ny: false }, { navn: 'd', feil: 'Ødelagt.' }]),
     ['Ola: 2 filer lagt inn', 'Ola: 1 fil lå der fra før', 'd: Ødelagt.']);
+});
+
+test('prisskjemaet på nettsiden sendes til eieren, og bare dit', async () => {
+  const admin = (await login(ADMIN, PW)).cookie, base = '/regnskap/avregning', client = '11111111-2222-3333-4444-555555555555', tenant = '66666666-7777-8888-9999-000000000000';
+  const ms = { scope: 'Mail.Read', sendt: [], status: 202 };
+  falskPost = async (url, o = {}) => {
+    const json = (d, status = 200) => new Response(JSON.stringify(d), { status });
+    if (url.endsWith('/token')) { const f = Object.fromEntries(o.body); if (f.grant_type === 'refresh_token' && /Mail\.Send/.test(f.scope) && !/Mail\.Send/.test(ms.scope)) return json({ error: 'invalid_grant' }, 400); return json({ access_token: 'a1', refresh_token: 'r', scope: ms.scope }); }
+    if (url.endsWith('/me/sendMail')) { assert.equal(o.method, 'POST'); assert.equal(o.headers.Authorization, 'Bearer a1'); ms.sendt.push(JSON.parse(o.body)); return new Response(null, { status: ms.status }); }
+    return json({ value: url.includes('/mailFolders?') ? [{ id: 'M' }] : [] });
+  };
+  const felt = { type: 'Ekspress', fra: 'Ålgård', til: 'Bø & Omegn', gods: '4 paller\n1200 kg', navn: 'Kari', kontakt: 'kari@eksempel.no' };
+  const spor = (x = {}, headers = {}) => call('POST', '/foresporsel', { form: { ...felt, ...x }, headers: { origin: 'https://aktransport.no', 'sec-fetch-site': 'same-site', ...headers } });
+  const side = async () => (await call('GET', base, { cookie: admin })).text;
+  const koble = async () => { const t = (await call('POST', `${base}/epost/koble`, { cookie: admin, form: { client, tenant } })).text, state = new URL(t.match(/href="(https:\/\/login\.microsoftonline\.com\/[^"]+)"/)[1].replaceAll('&amp;', '&')).searchParams.get('state'); assert.equal((await call('GET', `${base}/epost/svar?${new URLSearchParams({ code: 'k', state })}`, { cookie: admin })).status, 303); };
+  // Uten tilgang til å sende får kunden vite at det ikke gikk, og hentingen er fortsatt koblet til.
+  assert.equal((await spor()).status, 503); await koble(); assert.match(await side(), /Gi tilgang til å sende/); assert.equal((await spor()).status, 503); assert.equal(ms.sendt.length, 0); assert.match(await side(), /Koblet til\./);
+  ms.scope = 'Mail.Read Mail.Send'; await koble(); assert.match(await side(), /sendes til innboksen din/);
+  let r = await spor(); assert.equal(r.status, 200); assert.equal(r.headers['access-control-allow-origin'], 'https://aktransport.no');
+  const { message: m } = ms.sendt[0]; assert.deepEqual(m.toRecipients, [{ emailAddress: { address: ADMIN } }]); assert.deepEqual(m.replyTo, [{ emailAddress: { address: felt.kontakt } }]); assert.equal(m.subject, 'Prisforespørsel: Ålgård – Bø & Omegn'); assert.equal(m.body.contentType, 'Text');
+  for (const x of ['Gjelder: Ekspress', 'Gods: 4 paller\n1200 kg', 'Navn: Kari']) assert.ok(m.body.content.includes(x));
+  assert.equal((await spor({ kontakt: '+47 900 00 000', fra: 'A\r\nBcc: ond@ond.no' }, { origin: 'http://www.aktransport.no' })).status, 200); assert.equal(ms.sendt[1].message.replyTo, undefined); assert.ok(!/[\r\n]/.test(ms.sendt[1].message.subject));
+  for (const origin of [undefined, 'https://ond.no', 'https://aktransport.no.ond.no', 'https://xaktransport.no', 'null']) assert.equal((await spor({}, { origin })).status, 403);
+  for (const x of [{ fra: ' ' }, { gods: '' }, { navn: '' }, { kontakt: 'ring meg' }]) assert.equal((await spor(x)).status, 400);
+  assert.equal((await spor({ nettside: 'x' })).status, 200); assert.equal(ms.sendt.length, 2, 'roboter får svar, men ingenting sendes'); assert.equal((await call('GET', '/foresporsel')).to, '/logg-inn');
+  ms.status = 500; assert.equal((await spor()).status, 503); ms.status = 202;
+  for (let i = 0; i < 5; i++) assert.equal((await spor({}, { 'x-real-ip': 'samme' })).status, 200); assert.equal((await spor({}, { 'x-real-ip': 'samme' })).status, 429);
+  await call('POST', `${base}/epost/fra`, { cookie: admin, form: {} }); assert.equal((await spor()).status, 503);
 });
 
 test('skjemaer fra andre nettsteder avvises', async () => {

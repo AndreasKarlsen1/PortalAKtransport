@@ -1,8 +1,9 @@
 'use strict';
-// Henter avregninger fra mappen «Avregning» i e-posten (Microsoft Graph). Tilgangen er bare lesing (Mail.Read),
+// Henter avregninger fra mappen «Avregning» i e-posten (Microsoft Graph), og sender prisforespørsler fra nettsiden
+// til eieren. Tilgangen er å lese og sende (Mail.Read og Mail.Send), ikke å endre eller slette,
 // og eieren gir den selv ved å logge inn hos Microsoft (PKCE, uten hemmelighet). Portalen ser aldri passordet.
 const { randomBytes, createHash } = require('node:crypto');
-const LOGIN = 'https://login.microsoftonline.com', GRAPH = 'https://graph.microsoft.com/v1.0', SCOPE = 'offline_access https://graph.microsoft.com/Mail.Read';
+const LOGIN = 'https://login.microsoftonline.com', GRAPH = 'https://graph.microsoft.com/v1.0', SCOPE = 'offline_access https://graph.microsoft.com/Mail.Read', SEND = 'https://graph.microsoft.com/Mail.Send';
 const MAPPE = 'Avregning', DAG = 86_400_000, GUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const synlig = tekst => Object.assign(new Error(tekst), { visible: true });
 
@@ -20,7 +21,7 @@ function createMail({ store, lagre, maks, fetchImpl = fetch, now = Date.now }) {
     if (!GUID.test(client) || !GUID.test(tenant)) throw synlig('Program-ID og katalog-ID skal være på formen 00000000-0000-0000-0000-000000000000.');
     store.skriv({ client, tenant });
     const bevis = randomBytes(32).toString('base64url'), state = randomBytes(32).toString('base64url');
-    const q = new URLSearchParams({ client_id: client, response_type: 'code', response_mode: 'query', redirect_uri: retur, scope: SCOPE, state, code_challenge: createHash('sha256').update(bevis).digest('base64url'), code_challenge_method: 'S256' });
+    const q = new URLSearchParams({ client_id: client, response_type: 'code', response_mode: 'query', redirect_uri: retur, scope: `${SCOPE} ${SEND}`, state, code_challenge: createHash('sha256').update(bevis).digest('base64url'), code_challenge_method: 'S256' });
     venter = { client, tenant, retur, bevis, state, url: `${LOGIN}/${tenant}/oauth2/v2.0/authorize?${q}`, til: now() + 15 * 60_000 };
   }
 
@@ -30,9 +31,22 @@ function createMail({ store, lagre, maks, fetchImpl = fetch, now = Date.now }) {
     if (!v || v.til < now() || svar.get('state') !== v.state) throw synlig('Innloggingen er utløpt. Trykk «Koble til e-posten» og prøv igjen.');
     venter = null;
     if (!svar.get('code')) throw synlig(svar.get('error') === 'access_denied' ? 'Tilgangen ble avslått hos Microsoft.' : 'Microsoft ga ikke tilgang. Prøv igjen.');
-    const { ok, d } = await innlogging(v.tenant, 'token', { grant_type: 'authorization_code', client_id: v.client, code: svar.get('code'), redirect_uri: v.retur, code_verifier: v.bevis, scope: SCOPE });
+    const { ok, d } = await innlogging(v.tenant, 'token', { grant_type: 'authorization_code', client_id: v.client, code: svar.get('code'), redirect_uri: v.retur, code_verifier: v.bevis, scope: `${SCOPE} ${SEND}` });
     if (!ok || !d.refresh_token) throw synlig(`Microsoft ga ikke tilgang${Number.isInteger(d.error_codes?.[0]) ? ` (feil ${d.error_codes[0]})` : ''}. Prøv igjen.`);
-    store.skriv({ refresh: d.refresh_token, since: store.les()?.since || now(), error: null });
+    store.skriv({ refresh: d.refresh_token, send: /Mail\.Send\b/.test(d.scope || '') ? 1 : 0, since: store.les()?.since || now(), error: null });
+  }
+
+  // Sender en vanlig tekstmelding fra innboksen som er koblet til. svarTil er valgfri.
+  async function send({ til, emne, tekst, svarTil }) {
+    const s = store.les();
+    if (!s?.refresh || !s.send) throw synlig('Portalen har ikke tilgang til å sende e-post.');
+    const { ok, d } = await innlogging(s.tenant, 'token', { grant_type: 'refresh_token', client_id: s.client, refresh_token: s.refresh, scope: `offline_access ${SEND}` });
+    if (!ok || !d.access_token) throw synlig('Microsoft ga ikke tilgang til å sende.');
+    if (d.refresh_token) store.nyNokkel(d.refresh_token, s.refresh);
+    const adresse = address => [{ emailAddress: { address } }];
+    const r = await kall(`${GRAPH}/me/sendMail`, { method: 'POST', headers: { Authorization: 'Bearer ' + d.access_token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ saveToSentItems: false, message: { subject: emne, body: { contentType: 'Text', content: tekst }, toRecipients: adresse(til), ...(svarTil && { replyTo: adresse(svarTil) }) } }) });
+    if (r.status !== 202) throw synlig(`Fikk ikke sendt e-posten (feil ${r.status}).`);
   }
 
   async function hent() {
@@ -90,7 +104,7 @@ function createMail({ store, lagre, maks, fetchImpl = fetch, now = Date.now }) {
     return iGang;
   }
 
-  return { koble, godkjent, sjekk, avbryt: () => { venter = null; }, venter: () => (venter && venter.til > now() ? venter.url : null) };
+  return { koble, godkjent, sjekk, send, avbryt: () => { venter = null; }, venter: () => (venter && venter.til > now() ? venter.url : null) };
 }
 
 module.exports = { createMail };
