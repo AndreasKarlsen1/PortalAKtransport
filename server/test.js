@@ -103,7 +103,7 @@ test('starter ikke uten eierens e-postadresse', async () => {
 });
 
 test('uten innlogging vises ikke programmet', async () => {
-  for (const url of ['/', '/ddd', '/ddd/mapper', '/ddd/fil/1', '/ddd/sjekk/1', '/dddmapper.js', '/prising', '/prising/varebil', '/prising/bommer', '/pris.js', '/timelister', '/timelister.js', '/timelister/fil/1', '/kostnader', '/kostnader/1', '/regnskap', '/regnskap/1', '/konto', '/brukere', '/index.html', '/program.html', '/server.js', '/brukere.db', '/../server.js']) {
+  for (const url of ['/', '/ddd', '/ddd/mapper', '/ddd/fil/1', '/ddd/sjekk/1', '/dddmapper.js', '/prising', '/prising/varebil', '/prising/bommer', '/pris.js', '/timelister', '/timelister.js', '/timelister/fil/1', '/hms', '/hms/fil/1', '/kostnader', '/kostnader/1', '/regnskap', '/regnskap/1', '/konto', '/brukere', '/index.html', '/program.html', '/server.js', '/brukere.db', '/../server.js']) {
     const r = await call('GET', url);
     assert.equal(r.status, 303, url); assert.equal(r.to, '/logg-inn'); assert.equal(r.text, '');
   }
@@ -316,6 +316,29 @@ test('administrator endrer satser, vanlig bruker kan bare bruke dem', async () =
   await stop(); await start();
   s = await side(bruker);
   assert.match(s.text, /data-dogn="2000" data-km="12.5" data-farlig="200" data-fortjeneste="0"/); assert.doesNotMatch(s.text, /Lagre satser/);
+});
+
+test('HMS: alle innloggede leser, bare administrator endrer', async () => {
+  const admin = (await login(ADMIN, PW)).cookie, bruker = await activeUser(admin, 'Hms', 'hms@eksempel.no', 'hms-sitt-passord'), enc = encodeURIComponent;
+  const last = (navn, data, cookie = admin, til = '/hms/fil') => call('POST', til, { cookie, data: Buffer.from(data), headers: { 'x-mappe': enc('HMS'), 'x-navn': enc(navn) } });
+  const side = async cookie => (await call('GET', '/hms', { cookie })).text;
+  assert.match(await side(admin), /Ingen dokumenter/); assert.match((await call('GET', '/', { cookie: bruker })).text, /href="\/hms"/);
+  assert.equal((await last('Plan.pdf', 'en')).status, 200); assert.equal((await last('Plan.pdf', 'to')).status, 200);
+  assert.equal((await last('a.exe', 'x')).status, 400); assert.equal((await last('Ny.pdf', 'x', bruker)).status, 403);
+  assert.equal((await last('Ny.pdf', 'x', admin, '/timelister/fil')).status, 400, 'ikke via timelister');
+  const s = await side(bruker), lenke = s.match(/href="(\/hms\/fil\/\d+)">Plan\.pdf/)[1], id = lenke.split('/').at(-1);
+  assert.doesNotMatch(s, /Slett|Velg filer|<script/); assert.equal((await call('GET', lenke, { cookie: bruker })).text, 'to');
+  assert.match(await side(admin), /Velg filer/);
+  // HMS og timelister åpner aldri hverandres filer.
+  assert.equal((await call('POST', '/timelister/fil', { cookie: admin, data: Buffer.from('hemmelig'), headers: { 'x-mappe': 'Lonn', 'x-navn': 'b.pdf' } })).status, 200);
+  const t = (await call('GET', '/timelister', { cookie: admin })).text, annen = t.match(/fil\/(\d+)">b\.pdf/)[1];
+  assert.doesNotMatch(t, /Plan\.pdf/); assert.doesNotMatch(await side(bruker), /b\.pdf/);
+  assert.equal((await call('GET', '/hms/fil/' + annen, { cookie: bruker })).status, 404); assert.equal((await call('GET', '/timelister/fil/' + id, { cookie: admin })).status, 404);
+  const slett = (url, form, cookie = admin) => call('POST', url, { cookie, form });
+  assert.equal((await slett('/hms/slett', { id }, bruker)).status, 403); assert.equal((await slett('/hms/slett', { id: annen })).status, 404);
+  assert.equal((await slett('/timelister/slett', { mappe: 'HMS' })).status, 404); assert.equal((await slett('/timelister/slett', { id })).status, 404);
+  assert.equal((await slett('/hms/slett', { id })).status, 200); assert.match(await side(admin), /Ingen dokumenter/);
+  assert.equal((await slett('/timelister/slett', { mappe: 'Lonn' })).status, 200);
 });
 
 test('timelister: bare administrator laster opp, henter og sletter', async () => {

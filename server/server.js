@@ -25,6 +25,7 @@ const LOCK = 15 * MINUTE;
 const MAX_PER_EMAIL = 5, MAX_PER_IP = 30;
 const MIN_PASSWORD = 12, MAX_PASSWORD = 200;
 const COOKIE = '__Host-sesjon', CONNECT_COOKIE = '__Host-koble', CONNECT = /^\/ddd\/koble\/([0-9a-f]{64})$/;
+const HMS = 'HMS'; // mappen alle innloggede kan lese, i samme tabell som timelistene
 const MAX_FILE = 5_000_000, MAX_FILES_TOTAL = 100_000_000; // timelister og DDD-filer ligger i databasen, med hver sin grense
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -113,6 +114,7 @@ const loginPage = (email = '', error = '') => html('Logg inn', `<main class="cen
 const homePage = u => { const admin = u.role === 'admin'; return html('Startside', `${topBar(u)}<main class="page"><h1>Hva vil du gjøre?</h1><div class="tiles">
 <a class="card tile" href="${admin ? '/ddd/mapper' : '/ddd'}"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M2 38h40" stroke="#8a939e" stroke-width="2"/><path d="M4 30h6v8H4zM30 24h4v14h-4z" fill="#8a939e"/><path d="M12 8h8v30h-8zM22 8h6v30h-6zM36 14h5v24h-5z" fill="#2370cd"/></svg><h2>DDD-filer</h2><p class="muted">${admin ? 'Mapper for førere og biler. Sjekk kjøre- og hviletid.' : 'Sjekk kjøre- og hviletid fra førerkort og fartsskriver.'}</p></a>
 <a class="card tile" href="/prising"><svg viewBox="0 0 44 44" aria-hidden="true"><rect x="7" y="3" width="30" height="38" rx="4" fill="none" stroke="#2370cd" stroke-width="3"/><path d="M13 10h18v7H13z" fill="#2370cd"/><path d="M13 23h4v4h-4zM20 23h4v4h-4zM27 23h4v4h-4zM13 31h4v4h-4zM20 31h4v4h-4zM27 31h4v4h-4z" fill="#8a939e"/></svg><h2>Prising</h2><p class="muted">Regn ut pris for lastebil eller varebil.</p></a>
+<a class="card tile" href="/hms"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M22 3l16 6v12c0 10-7 17-16 20C13 38 6 31 6 21V9z" fill="none" stroke="#8a939e" stroke-width="3" stroke-linejoin="round"/><path d="M19 12h6v7h7v6h-7v7h-6v-7h-7v-6h7z" fill="#2370cd"/></svg><h2>HMS</h2><p class="muted">HMS-plan, risikoanalyser og skjemaer.</p></a>
 ${admin ? `<a class="card tile" href="/timelister"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#8a939e" stroke-width="3" stroke-linejoin="round"/><circle cx="22" cy="25" r="8" fill="#2370cd"/><path d="M22 20v5l4 2" fill="none" stroke="#fff" stroke-width="2"/></svg><h2>Timelister</h2><p class="muted">Mapper med timelister. Bare administrator ser dem.</p></a>
 <a class="card tile" href="/kostnader"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M2 11h24v20H2zM26 18h9l7 7v6H26z" fill="none" stroke="#8a939e" stroke-width="3" stroke-linejoin="round"/><circle cx="11" cy="33" r="5" fill="#2370cd"/><circle cx="33" cy="33" r="5" fill="#2370cd"/></svg><h2>Bilkostnader</h2><p class="muted">Se hva hver lastebil koster per måned og per km.</p></a>
 <a class="card tile" href="/regnskap"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#8a939e" stroke-width="3" stroke-linejoin="round"/><path d="M12 24h5v8h-5zM20 20h5v12h-5zM28 26h5v6h-5z" fill="#2370cd"/></svg><h2>Bilregnskap</h2><p class="muted">En mappe per lastebil. Skriv innkjørt og drivstoff, og se fortjenesten.</p></a>` : ''}
@@ -199,6 +201,15 @@ ${temp ? `<div class="card" role="status"><h2>Midlertidig passord for ${esc(temp
 
 const count = n => `${n} ${n === 1 ? 'fil' : 'filer'}`;
 const dropForm = action => (name, value, label, aria, ask) => `<form method="post" action="${action}" data-sporsmal="${esc(ask)}"><input type="hidden" name="${name}" value="${esc(value)}"><button disabled aria-label="${esc(aria)}">${label}</button></form>`;
+function hmsPage(me, files, { error = '', ok = '' } = {}) {
+  const admin = me.role === 'admin', drop = dropForm('/hms/slett');
+  return html('HMS', `${topBar(me)}<main class="page"><h1>HMS</h1>${note('err', error)}${note('ok', ok)}
+<section class="card"><h2>Dokumenter</h2>${files.length ? `<ul class="files">${files.map(f => `<li data-fil="${esc(HMS + '/' + f.name)}"><a href="/hms/fil/${f.id}">${esc(f.name)}</a><span class="muted">${esc(time.format(f.saved))}</span>${
+    admin ? drop('id', f.id, 'Slett', 'Slett ' + f.name, `Slette «${f.name}» fra portalen? Det kan ikke angres.`) : ''}</li>`).join('')}</ul><p class="hint muted">Trykk på et dokument for å laste det ned.</p>` : '<p class="muted">Ingen dokumenter er lagt inn ennå.</p>'}</section>
+${admin ? `<section class="card"><h2>Legg inn dokumenter</h2><p class="muted">Alle som kan logge inn i portalen, kan lese dokumentene. Ikke legg inn helseopplysninger eller andre private opplysninger her.</p>
+<input id="mappe" type="file" multiple hidden accept=".pdf,.docx,.xlsx" data-mappe="${HMS}" data-til="/hms/fil"><button type="button" id="lastopp" class="go" disabled>Velg filer</button><p class="hint" id="status" role="status"></p>
+<p class="hint muted">En fil med samme navn erstatter den gamle.</p></section>` : ''}</main>${admin ? '<script src="/timelister.js"></script>' : ''}`);
+}
 function timesheetPage(me, files, { error = '', ok = '' } = {}) {
   const folders = Map.groupBy(files, f => f.folder), drop = dropForm('/timelister/slett');
   const list = [...folders].map(([folder, items]) => `<details class="card"><summary>${esc(folder)} (${count(items.length)})</summary><ul class="files">${
@@ -504,7 +515,8 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     send(res, 200, pricePage(me, getRates(), type, !!findRoute, '', 'Satsene er lagret.'));
   }
 
-  const listFiles = () => all('SELECT id, folder, name, saved FROM timesheets ORDER BY folder COLLATE NOCASE, folder, name COLLATE NOCASE');
+  const listHms = () => all('SELECT id, name, saved FROM timesheets WHERE folder = ? ORDER BY name COLLATE NOCASE', HMS);
+  const listFiles = () => all('SELECT id, folder, name, saved FROM timesheets WHERE folder <> ? ORDER BY folder COLLATE NOCASE, folder, name COLLATE NOCASE', HMS);
   const sendJson = (res, status, d) => send(res, status, JSON.stringify(d), 'application/json; charset=utf-8');
   const header = (req, k) => { try { return decodeURIComponent(req.headers[k] || '').normalize('NFC').trim(); } catch { return ''; } };
   const denied = (res, me) => send(res, 403, html('Ingen tilgang', `${topBar(me)}<main class="page"><h1>Bare administrator har tilgang hit</h1></main>`));
@@ -512,15 +524,29 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.name).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())}`);
     send(res, 200, Buffer.from(file.data), 'application/octet-stream');
   }
-  async function saveFile(req, res) {
+  async function saveFile(req, res, fixed) {
     const data = await readBody(req, MAX_FILE), json = (status, d) => sendJson(res, status, d);
-    const folder = header(req, 'x-mappe'), name = header(req, 'x-navn'), bad = s => !s || s.length > 200 || /[\x00-\x1f\\]/.test(s);
+    const folder = fixed || header(req, 'x-mappe'), name = header(req, 'x-navn'), bad = s => !s || s.length > 200 || /[\x00-\x1f\\]/.test(s);
     if (bad(folder) || bad(name) || name.includes('/') || !FILTYPER.test(name)) return json(400, { feil: 'Filnavnet eller filtypen kan ikke brukes.' });
+    if (!fixed && folder === HMS) return json(400, { feil: 'Mappen HMS leses av alle. Legg inn filene under HMS på startsiden.' });
     if (!data.length) return json(400, { feil: 'Filen er tom.' });
     const others = get('SELECT COALESCE(SUM(LENGTH(data)), 0) AS n FROM timesheets WHERE NOT (folder = ? AND name = ?)', folder, name).n;
     if (others + data.length > MAX_FILES_TOTAL) return json(413, { feil: 'Det er ikke plass til flere filer. Slett noen gamle først.' });
     run('INSERT INTO timesheets (folder, name, saved, data) VALUES (?, ?, ?, ?) ON CONFLICT (folder, name) DO UPDATE SET saved = excluded.saved, data = excluded.data', folder, name, now(), data);
     json(200, { ok: true });
+  }
+  async function hms(req, res, me, url, post) {
+    const id = url.match(/^\/hms\/fil\/(\d{1,15})$/)?.[1], file = !post && id && get('SELECT name, data FROM timesheets WHERE id = ? AND folder = ?', Number(id), HMS);
+    if (file) return download(res, file);
+    if (post && me.role !== 'admin') return denied(res, me);
+    if (post && url === '/hms/fil') return saveFile(req, res, HMS);
+    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+    if (post && url === '/hms/slett') {
+      const n = run('DELETE FROM timesheets WHERE id = ? AND folder = ?', Number((await readForm(req)).get('id')) || 0, HMS).changes;
+      return send(res, n ? 200 : 404, hmsPage(me, listHms(), n ? { ok: 'Dokumentet er slettet.' } : { error: 'Fant ikke dokumentet.' }));
+    }
+    if (url === '/hms' && !post) return send(res, 200, hmsPage(me, listHms()));
+    send(res, 404, hmsPage(me, listHms(), { error: 'Fant ikke dokumentet.' }));
   }
   async function timesheets(req, res, me, url, post) {
     if (me.role !== 'admin') return denied(res, me);
@@ -528,10 +554,10 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
     if (post && url === '/timelister/slett') {
       const f = await readForm(req);
-      const n = f.has('id') ? run('DELETE FROM timesheets WHERE id = ?', Number(f.get('id')) || 0).changes : run('DELETE FROM timesheets WHERE folder = ?', f.get('mappe') || '').changes;
+      const n = f.has('id') ? run('DELETE FROM timesheets WHERE id = ? AND folder <> ?', Number(f.get('id')) || 0, HMS).changes : run('DELETE FROM timesheets WHERE folder = ? AND folder <> ?', f.get('mappe') || '', HMS).changes;
       return send(res, n ? 200 : 404, timesheetPage(me, listFiles(), n ? { ok: `${n} ${n === 1 ? 'fil' : 'filer'} er slettet.` } : { error: 'Fant ikke filen.' }));
     }
-    const id = url.match(/^\/timelister\/fil\/(\d{1,15})$/)?.[1], file = !post && id && get('SELECT name, data FROM timesheets WHERE id = ?', Number(id));
+    const id = url.match(/^\/timelister\/fil\/(\d{1,15})$/)?.[1], file = !post && id && get('SELECT name, data FROM timesheets WHERE id = ? AND folder <> ?', Number(id), HMS);
     if (file) return download(res, file);
     if (url === '/timelister' && !post) return send(res, 200, timesheetPage(me, listFiles()));
     send(res, 404, timesheetPage(me, listFiles(), { error: 'Fant ikke filen.' }));
@@ -1103,6 +1129,7 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
       return me.role === 'admin' ? saveRates(req, res, me, type) : send(res, 403, pricePage(me, getRates(), type, !!findRoute, 'Bare administrator kan endre satsene.'));
     }
     if (url === '/timelister.js' && !post) return send(res, 200, timesheetJs, 'text/javascript; charset=utf-8');
+    if (url === '/hms' || url.startsWith('/hms/')) return hms(req, res, me, url, post);
     if (url === '/timelister' || url.startsWith('/timelister/')) return timesheets(req, res, me, url, post);
     if (url === '/drivstoffopp.js' && !post) return send(res, 200, fuelJs, 'text/javascript; charset=utf-8');
     if (url === '/avregningopp.js' && !post) return send(res, 200, settlementJs, 'text/javascript; charset=utf-8');
