@@ -56,10 +56,10 @@ function utgift(bil, maned, felles, kmIAret) {
 
 // Diesel i en måned: ført måned eller beløpet du selv har skrevet, pluss fyllinger hentet fra rapporter. Uten noe av dette gjelder beregningen.
 function dieselI(bil, maned) {
-  const fort = bil.months.find(m => m.month === maned), c = regnKalkyle(bil.data), egen = bil.diesel?.[maned], hentet = bil.fuel?.[maned];
-  if (fort) return { kr: fort.diesel + (hentet || 0), kilde: 'ført', hentet };
+  const fort = bil.months.find(m => m.month === maned), c = regnKalkyle(bil.data), egen = bil.diesel?.[maned], hentet = bil.fuel?.[maned], mer = hentet === undefined ? {} : { hentet };
+  if (fort) return { kr: fort.diesel + (hentet || 0), kilde: 'ført', ...mer };
   if (!(c.sumPerKm > 0)) return { kr: null, kilde: '' };
-  if (egen !== undefined) return { kr: egen + (hentet || 0), kilde: 'egen', egen, hentet };
+  if (egen !== undefined) return { kr: egen + (hentet || 0), kilde: 'egen', ...(hentet === undefined ? {} : { egen, hentet }) };
   return hentet === undefined ? { kr: c.diesel, kilde: 'beregnet' } : { kr: hentet, kilde: 'hentet', hentet };
 }
 
