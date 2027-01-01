@@ -8,7 +8,8 @@
     continuous: 4.5 * H, daily: 9 * H, dailyExt: 10 * H, extPerWeek: 2,
     weekly: 56 * H, fortnight: 90 * H,
     rest: 11 * H, restReduced: 9 * H, reducedMax: 3, splitFirst: 3 * H,
-    weeklyRest: 45 * H, weeklyReduced: 24 * H, sixDays: 6 * DAY
+    weeklyRest: 45 * H, weeklyReduced: 24 * H, sixDays: 6 * DAY,
+    home: 1 * H, homeLong: 2 * H, homeBreak: 30, homeDay: 15 * H, homeDayCrew: 21 * H
   };
 
   /* Alvorlighetsgrad etter overskridelse (steg i minutter, stigende). */
@@ -64,8 +65,8 @@
   }
 
   function analyze(segsIn, conditions, options) {
-    const opt = Object.assign({ zone: 'Europe/Oslo', unknownAsRest: true, international: false, bus: false }, options);
-    const result = { segs: [], periods: [], weeks: [], weeklyRests: [], violations: [], start: null, end: null };
+    const opt = Object.assign({ zone: 'Europe/Oslo', unknownAsRest: true, international: false, bus: false, homeward: false }, options);
+    const result = { segs: [], periods: [], weeks: [], weeklyRests: [], violations: [], extensions: [], start: null, end: null };
     if (!segsIn.length) return result;
     const start = segsIn[0].s, end = segsIn[segsIn.length - 1].e;
     const cond = [...conditions].sort((a, b) => a.time - b.time);
@@ -319,22 +320,73 @@
         let deadline = r.week.to;
         for (let k = 0; k < 3; k++) deadline = nextWeek(deadline, zone);
         const need = LIMITS.weeklyRest - r.rest;
-        const match = rests.find(b => {
-          if (b.s < r.to) return false;
-          const own = result.weeklyRests.find(x => x.block === b);
-          const base = own && own.regular ? LIMITS.weeklyRest : own && own.week ? Infinity : LIMITS.restReduced;
-          const free = b.rest - base - (spent.get(b) || 0);
-          return free >= need && b.s + need <= deadline;
-        });
+        const match = takeBack(need, r.to, deadline);
         r.need = need; r.deadline = deadline;
-        if (match) { spent.set(match, (spent.get(match) || 0) + need); r.comp = 'funnet'; r.compAt = match.s; }
+        if (match) { r.comp = 'funnet'; r.compAt = match.s; }
         else if (deadline > end) r.comp = 'gjenstår';
         else {
           r.comp = 'mangler';
           add({ rule: 'kompensasjon', art: 'Art. 8 nr. 6', sev: 'OBS', from: r.from, to: deadline, value: 0, limit: need, text: 'Fant ingen samlet kompensasjon for redusert ukehvil innen fristen' });
         }
       }
+      if (opt.homeward) homeward();
       for (const r of result.weeklyRests) { delete r.block; delete r.week; }
+
+      /* Finner en hvil med nok ekstra tid til å ta igjen need minutter samlet, og holder av tiden. */
+      function takeBack(need, from, deadline, home = null) {
+        const match = rests.find(b => {
+          if (b.s < from) return false;
+          const own = result.weeklyRests.find(x => x.block === b);
+          const base = own && own.regular ? LIMITS.weeklyRest : own && (own.week || b === home) ? Infinity : LIMITS.restReduced;
+          const free = b.rest - base - (spent.get(b) || 0);
+          return free >= need && b.s + need <= deadline;
+        });
+        if (match) spent.set(match, (spent.get(match) || 0) + need);
+        return match;
+      }
+
+      /* Art. 12: inntil 1 time ekstra kjøring hjem eller til firmaet for å ta ukehvil (minst 24 t), inntil 2 timer
+         når ukehvilen er minst 45 t og det var 30 min pause rett før. Hvilen må starte innen 15 timer (21 med to førere).
+         Filen viser ikke hvor føreren kjørte eller hvorfor, så det må sjekkes for hånd. */
+      function homeward() {
+        const owed = new Map();
+        for (const v of result.violations.filter(x => x.rule === 'daglig kjøretid' || x.rule === 'ukentlig kjøretid')) {
+          const extra = v.value - v.limit;
+          if (extra > LIMITS.homeLong) continue;
+          let n = 0, at = null;
+          for (const s of segs) {
+            const a = Math.max(s.s, v.from), b = Math.min(s.e, v.to);
+            if (b <= a || !isDrive(s)) continue;
+            if (n + b - a > v.limit) { at = a + v.limit - n; break; }
+            n += b - a;
+          }
+          const p = at !== null && result.periods.find(x => x.from <= at && x.to > at);
+          if (!p || sum(p.to, v.to, isDrive) > 0) continue;
+          const block = rests.find(b => b.s === p.to), need = extra > LIMITS.home ? LIMITS.weeklyRest : LIMITS.weeklyReduced;
+          if (!block) continue;
+          if (block.rest < need && block.e === end) { v.hint = 'ukehvilen er ikke ferdig i filen'; continue; }
+          if (block.rest < LIMITS.weeklyReduced) continue; // ikke på vei til ukehvil
+          const length = p.to - p.from, max = p.crew ? LIMITS.homeDayCrew : LIMITS.homeDay;
+          const paused = extra <= LIMITS.home || blocksOf(isBreak).some(b => { const after = sum(b.e, p.to, isDrive); return b.e - b.s >= LIMITS.homeBreak && b.s >= p.from && b.e <= p.to && after >= extra && after <= LIMITS.homeLong; });
+          if (length > max) { v.hint = `hvilen startet mer enn ${max / H} timer etter at dagen begynte`; continue; }
+          if (block.rest < need) { v.hint = 'over 1 time ekstra krever ukehvil på minst 45 t'; continue; }
+          if (!paused) { v.hint = 'over 1 time ekstra krever 30 min pause rett før'; continue; }
+          result.violations.splice(result.violations.indexOf(v), 1);
+          const x = { rule: v.rule, from: p.from, to: p.to, at, extra, value: v.value, limit: v.limit, rest: block.rest, length };
+          result.extensions.push(x);
+          if (!owed.has(p)) owed.set(p, []);
+          owed.get(p).push(x);
+        }
+        // Samme ekstra kjøring kan bryte både dags- og ukesgrensen. Den tas igjen én gang.
+        for (const [p, list] of owed) {
+          const need = Math.max(...list.map(x => x.extra));
+          let deadline = nextWeek(weekStart(list[0].at, zone), zone);
+          for (let k = 0; k < 3; k++) deadline = nextWeek(deadline, zone);
+          const match = takeBack(need, p.to, deadline, rests.find(b => b.s === p.to)), comp = match ? 'funnet' : deadline > end ? 'gjenstår' : 'mangler';
+          for (const x of list) Object.assign(x, { need, deadline, comp, compAt: match ? match.s : null });
+          if (comp === 'mangler') add({ rule: 'kompensasjon', art: 'Art. 12', sev: 'OBS', from: p.from, to: deadline, value: 0, limit: need, text: 'Fant ingen samlet hvile som tar igjen den ekstra kjøringen innen fristen' });
+        }
+      }
     }
   }
 

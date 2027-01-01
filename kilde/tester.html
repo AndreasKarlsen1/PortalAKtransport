@@ -184,6 +184,30 @@ test('uke, to uker og ukehvil forklares', () => {
   eq(why(run(days([0, 480, 480, 480, 480, 480, 480, 480, 0, 0])), 'ukehvil').startsWith('Det gikk 6 døgn '), true);
   eq(why(run(days([480, 480, 480, 480, 480, 0, 0, ...REDUCED, ...REDUCED, 480])), 'ukehvil'), 'Ingen normal ukehvil (45 t) i to uker på rad. Den lengste korte ukehvilen var 39 t 15 min. | 5 t 45 min for lite');
 });
+/* ---- Art. 12: ekstra kjøring hjem til ukehvil ---- */
+const KORT = [['R', 300], ['D', 270], ['R', 45], ['D', 270], ['R', 45], ['D', 90]], LANG = [...KORT.slice(0, 5), ['D', 60], ['R', 30], ['D', 90]]; // 10:30 og 11:30
+const etter = [['W', 300], ['R', 900], ['W', 300], ['R', 900]], hjem = (plan, opt) => run(plan, { homeward: true, ...opt });
+const svar = r => [found(r, 'daglig kjøretid').length, r.extensions.map(x => [x.rule, x.extra, x.comp])], hint = r => r.violations.find(v => v.rule === 'daglig kjøretid').hint;
+test('hjemtur: 30 min ekstra med 24 t ukehvil godtas', () => eq(svar(hjem([...KORT, ['R', 24 * H], ...etter])), [0, [['daglig kjøretid', 30, 'funnet']]]));
+test('hjemtur: avslått når valget er av', () => eq(svar(run([...KORT, ['R', 24 * H], ...etter])), [1, []]));
+test('hjemtur: under 24 t hvile godtas ikke', () => eq(svar(hjem([...KORT, ['R', 24 * H - 1], ...etter])), [1, []]));
+test('hjemtur: nøyaktig 1 time godtas med 24 t, 61 min krever 45 t', () => {
+  const t = n => [...KORT.slice(0, 5), ['D', 60], ['R', 30], ['D', n], ['R', 24 * H], ...etter];
+  eq(svar(hjem(t(60)))[0], 0); const r = hjem(t(61)); eq(svar(r)[0], 1); eq(hint(r), 'over 1 time ekstra krever ukehvil på minst 45 t');
+});
+test('hjemtur: 90 min ekstra med 45 t ukehvil og pause godtas', () => eq(svar(hjem([...LANG, ['R', 45 * H], ...etter])), [0, [['daglig kjøretid', 90, 'funnet']]]));
+test('hjemtur: over 1 time uten pause rett før godtas ikke', () => { const r = hjem([...KORT.slice(0, 5), ['D', 150], ['R', 45 * H], ...etter]); eq(svar(r)[0], 1); eq(hint(r), 'over 1 time ekstra krever 30 min pause rett før'); });
+test('hjemtur: 2 timer godtas, 2 t 1 min gjør ikke', () => { const t = n => hjem([...KORT.slice(0, 5), ['D', 60], ['R', 30], ['D', n], ['R', 45 * H], ...etter]); eq(svar(t(120))[0], 0); eq(svar(t(121))[0], 1); });
+test('hjemtur: hvilen må starte innen 15 timer', () => { const t = w => hjem([...KORT, ['W', w], ['R', 24 * H], ...etter]); eq(svar(t(180))[0], 0); const r = t(181); eq(svar(r)[0], 1); eq(hint(r), 'hvilen startet mer enn 15 timer etter at dagen begynte'); });
+test('hjemtur: uferdig ukehvil ved filslutt', () => eq(hint(hjem([...KORT, ['R', 600]])), 'ukehvilen er ikke ferdig i filen'));
+test('hjemtur: gjelder ikke midt i uken', () => eq(svar(hjem([...KORT, ['R', 660], ...etter]))[0], 1));
+test('hjemtur: ukegrensen på 56 t', () => { const r = hjem(days([600, 600, 540, 540, 540, 570, 0, 480])); eq(found(r, 'ukentlig kjøretid'), []); eq(r.extensions.map(x => [x.rule, x.extra]).sort(), [['daglig kjøretid', 30], ['ukentlig kjøretid', 30]]); });
+test('hjemtur: kort ukehvil kan ikke ta igjen sin egen hjemtur', () => eq(hjem([['R', 46 * H], ...KORT, ['R', 24 * H], ...Array(3).fill([['W', 885], ['R', 555]]).flat()]).extensions[0].comp, 'gjenstår'));
+test('hjemtur: må tas igjen innen tredje uke', () => {
+  const r = hjem([...KORT, ['R', 24 * H], ...Array(28).fill([['W', 885], ['R', 555]]).flat()]);
+  eq(r.extensions[0].comp, 'mangler'); eq(r.violations.filter(v => v.art === 'Art. 12').map(v => [v.sev, v.limit]), [['OBS', 30]]); eq(why({ violations: r.violations.filter(v => v.art === 'Art. 12') }, 'kompensasjon').startsWith('Fant ikke 30 min ekstra hvile'), true);
+});
+
 /* ---- Mønster ---- */
 const monster = (r, zone = 'UTC') => Monster.finn(r, r.violations, r.start, r.end, zone).map(p => p.tittel + ' ' + p.treff.length);
 const drive = (...p) => { const len = p.reduce((n, x) => n + x[1], 0); return [['R', 360], ...p, ['R', DAY - 360 - len]]; }; // et døgn som starter kl. 06

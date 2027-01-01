@@ -59,7 +59,10 @@
         hva: v.text + '. ' + (v.value ? `Den lengste korte ukehvilen var ${tid(v.value)}.` : 'Fant heller ingen kort ukehvil på minst 24 t.'), avvik: v.value ? mindre : '',
         regel: 'En vanlig ukehvil er minst 45 t. Den kan kortes til 24 t. To korte på rad er bare tillatt i internasjonal godstransport, og da må minst to av fire ukehviler være på 45 t.'
       };
-      case 'kompensasjon': return {
+      case 'kompensasjon': return v.art === 'Art. 12' ? {
+        tittel: 'Ekstra kjøring er ikke tatt igjen', hva: `Fant ikke ${tid(v.limit)} ekstra hvile innen ${fmt(v.to)}.`, avvik: '',
+        regel: 'Ekstra kjøring hjem til ukehvil må tas igjen som like mye hvile, samlet og sammen med en annen hvile, før slutten av tredje uke etter.'
+      } : {
         tittel: 'Kort ukehvil er ikke tatt igjen', hva: `Fant ikke ${tid(v.limit)} ekstra hvile innen ${fmt(v.to)}.`, avvik: '',
         regel: 'Når ukehvilen kortes, må timene som mangler tas igjen samlet før slutten av tredje uke etter. De legges til en annen hvile på minst 9 t.'
       };

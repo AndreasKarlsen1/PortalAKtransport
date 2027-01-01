@@ -31,10 +31,11 @@ Kortdata går foran kjøretøydata. Kjøretøydata fyller bare hull. Digitale si
 - Siste aktivitet på kortets nyeste dag har ukjent slutt og tas ikke med.
 - Uker følger norsk tid, eller UTC hvis det er valgt.
 - «Tillat to korte ukehviler på rad» er på som standard. Unntaket gjelder internasjonal godstransport og krever minst to normale i fire uker. Slå det av for førere som bare kjører i Norge. Vilkårene om sted og kompensasjon før neste ukehvil må kontrolleres manuelt.
+- «Tillat 1 eller 2 timer ekstra kjøring hjem til ukehvil» er på som standard (art. 12). Inntil 1 time krever ukehvil på minst 24 t. Inntil 2 timer krever minst 45 t og 30 min pause rett før, tolket som høyst 2 timer kjøring etter pausen. Hvilen må starte innen 15 timer (21 med to førere). Den ekstra tiden må tas igjen innen tredje uke etter. Sted, årsak og håndskrevet merknad må sjekkes for hånd.
 - Alvorlighetsgradene bygger på EUs brudd-tabeller og er veiledende.
 
 ## Ikke med
-Art. 12 (uforutsette forhold), 12-dagersregelen, utsatt døgnhvil for turbuss, avbrutt ukehvil på ferge utover hovedregelen, AETR, nasjonale unntak, arbeidstidsregler, overnatting i kjøretøyet, hjemreise hver fjerde uke og manipulasjonskontroll.
+Andre unntak etter art. 12 (uforutsette forhold) enn ekstra kjøring hjem til ukehvil, 12-dagersregelen, utsatt døgnhvil for turbuss, avbrutt ukehvil på ferge utover hovedregelen, AETR, nasjonale unntak, arbeidstidsregler, overnatting i kjøretøyet, hjemreise hver fjerde uke og manipulasjonskontroll.
 
 ## Endre programmet
 Kildekoden ligger i `kilde/`. Reglene er i `js/regler.js`, og forklaringene brukeren ser, er i `js/tekst.js`. Lim innholdet i `kilde/bygg.txt` inn i PowerShell fra denne mappen for å bygge på nytt. Testene ligger i `kilde/DDD-tester.html`.
