@@ -306,14 +306,15 @@ const ledgerRows = (t, aar, common, year) => MONTHS.map(mm => {
   return { mm, month, inn: t.income[month] ?? null, ut: u.kr, d: kost.dieselI(t, month) };
 });
 const colored = n => `<strong${n < 0 ? ' class="off"' : ''}>${kr(n)}</strong>`;
-const yearNav = (base, aar) => `<nav class="tabs" aria-label="Velg år">${[aar - 1, aar, aar + 1].filter(y => y >= 2000 && y <= 2099).map(y => `<a href="${base}?aar=${y}"${y === aar ? ' aria-current="page"' : ''}>${y}</a>`).join('')}</nav>`;
+// first er det første året med noe i. Tomme år før det vises ikke.
+const yearNav = (base, aar, first) => `<nav class="tabs" aria-label="Velg år">${[aar - 1, aar, aar + 1].filter(y => y >= Math.min(first, aar) && y <= 2099).map(y => `<a href="${base}?aar=${y}"${y === aar ? ' aria-current="page"' : ''}>${y}</a>`).join('')}</nav>`;
 
-function ledgerListPage(me, trucks, aar, common, year, error = '', waiting = 0) {
+function ledgerListPage(me, trucks, aar, common, year, error = '', waiting = 0, first = aar) {
   const tiles = trucks.map(t => {
     const s = kost.fortjeneste(ledgerRows(t, aar, common, year));
     return `<a class="card tile" href="/regnskap/${t.id}?aar=${aar}"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#2370cd" stroke-width="3" stroke-linejoin="round"/></svg><h2>${esc(t.reg)}</h2>${s.antall ? `<p>${s.rest < 0 ? 'Underskudd' : 'Fortjeneste'}: ${colored(s.rest)}</p><p class="muted">${s.antall === 1 ? '1 måned' : `${s.antall} måneder`} ført i ${aar}</p>` : `<p class="muted">Ingen innkjørte beløp i ${aar}</p>`}</a>`;
   }).join('');
-  return html('Bilregnskap', `${topBar(me)}<main class="page"><h1>Bilregnskap</h1><p class="muted">Åpne mappen til en lastebil for å skrive inn innkjørt og drivstoff. Bare administrator ser dem.</p>${note('err', error)}${yearNav('/regnskap', aar)}
+  return html('Bilregnskap', `${topBar(me)}<main class="page"><h1>Bilregnskap</h1><p class="muted">Åpne mappen til en lastebil for å skrive inn innkjørt og drivstoff. Bare administrator ser dem.</p>${note('err', error)}${yearNav('/regnskap', aar, first)}
 ${trucks.length ? `<div class="tiles">${tiles}</div>` : '<p>Ingen lastebiler er lagt inn. <a href="/kostnader">Legg dem til i Bilkostnader.</a></p>'}
 <section class="card"><h2>Avregninger</h2><p class="muted">Legg inn avregningen som PDF, så fordeles innkjørt på riktig bil og måned.${waiting ? ` <strong>${waiting} venter på godkjenning.</strong>` : ''}</p><p class="open"><a class="go" href="/regnskap/avregning">Åpne avregninger</a></p></section></main>`);
 }
@@ -355,7 +356,7 @@ function ledgerPage(me, t, aar, common, year, { error = '', saved = false, form 
   const body = rows.map(({ mm, month, inn, ut, d }) => { const name = monthName(month), other = ut === null ? null : ut - (d.kr || 0); return `<tr><td>${name.split(' ')[0]}</td><td>${cell('inn-' + mm, `Innkjørt i ${name.toLowerCase()}, kr`, inn)}</td>
 <td>${d.kr === null ? '–' : d.kilde === 'ført' ? `${kr(d.kr)} (ført)` : cell('diesel-' + mm, `Drivstoff i ${name.toLowerCase()}, kr`, d.kilde === 'egen' ? d.kr : Math.round(d.kr)) + `<small>${d.kilde === 'egen' ? '<strong>Endret</strong>' : 'Beregnet'}</small>`}</td><td>${other === null ? '–' : kr(other)}</td><td>${ut === null ? '–' : kr(ut)}</td><td>${inn === null || ut === null ? '–' : colored(inn - ut)}</td></tr>`; }).join('');
   const total = s.antall ? `<td><strong>${kr(s.inn)}</strong></td><td><strong>${kr(sum(done, r => r.d.kr || 0))}</strong></td><td><strong>${kr(sum(done, r => r.ut - (r.d.kr || 0)))}</strong></td><td><strong>${kr(s.ut)}</strong></td><td>${colored(s.rest)}</td>` : '<td>–</td>'.repeat(5);
-  return html(`Bilregnskap ${t.reg}`, `${topBar(me)}<main class="page"><p><a href="/regnskap?aar=${aar}">Alle mappene</a></p><h1>${esc(t.reg)}</h1>${note('err', error)}${note('ok', saved ? 'Lagret og regnet ut.' : '')}${yearNav('/regnskap/' + t.id, aar)}
+  return html(`Bilregnskap ${t.reg}`, `${topBar(me)}<main class="page"><p><a href="/regnskap?aar=${aar}">Alle mappene</a></p><h1>${esc(t.reg)}</h1>${note('err', error)}${note('ok', saved ? 'Lagret og regnet ut.' : '')}${yearNav('/regnskap/' + t.id, aar, t.first)}
 <section class="card smal"><h2>Innkjørt, utgifter og fortjeneste ${aar}</h2><p class="muted">Skriv beløp uten mva. Drivstoff er fylt ut med det beregnede beløpet. Skriv over det for å endre en måned. Tømmer du feltet, kommer det beregnede beløpet tilbake.</p>
 <form method="post" action="/regnskap/${t.id}" autocomplete="off"><input type="hidden" name="aar" value="${aar}"><div class="wrap"><table><thead><tr><th>Måned</th><th>Innkjørt, kr</th><th>Drivstoff, kr</th><th>Andre utgifter</th><th>Sum utgifter</th><th>Fortjeneste</th></tr></thead><tbody>${body}<tr><td><strong>Sum så langt</strong></td>${total}</tr></tbody></table></div><button class="go">Lagre og regn ut</button></form>
 ${s.antall ? `<p class="${s.rest < 0 ? 'err' : 'ok'}">${s.rest < 0 ? 'Underskudd' : 'Fortjeneste'} så langt i ${aar}: ${kr(Math.abs(s.rest))}. Summen tar bare med måneder der innkjørt er fylt ut.</p>` : ''}
@@ -648,12 +649,12 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     if (me.role !== 'admin') return denied(res, me);
     if (url === '/regnskap/avregning' || url.startsWith('/regnskap/avregning/')) return settlements(req, res, me, url, post);
     const common = savedRate('lastebilkost'), year = savedRate('lastebilaar'), query = new URLSearchParams(req.url.split('?')[1] || '');
-    const pickYear = s => /^20\d\d$/.test(s || '') ? Number(s) : null, aar = pickYear(query.get('aar')) || Number(thisMonth().slice(0, 4));
-    const list = (status, error) => send(res, status, ledgerListPage(me, all('SELECT * FROM trucks ORDER BY reg').map(withMonths), aar, common, year, error, get('SELECT COUNT(*) AS n FROM settlements WHERE approved = 0').n));
+    const pickYear = s => /^20\d\d$/.test(s || '') ? Number(s) : null, aar = pickYear(query.get('aar')) || Number(thisMonth().slice(0, 4)), first = Number([thisMonth(), get('SELECT MIN(month) AS m FROM truck_income').m || thisMonth()].sort()[0].slice(0, 4));
+    const list = (status, error) => send(res, status, ledgerListPage(me, all('SELECT * FROM trucks ORDER BY reg').map(withMonths), aar, common, year, error, get('SELECT COUNT(*) AS n FROM settlements WHERE approved = 0').n, first));
     if (url === '/regnskap' && !post) return list(200);
     const [, id] = url.match(/^\/regnskap\/(\d{1,15})$/) || [], raw = id && get('SELECT * FROM trucks WHERE id = ?', Number(id));
     if (!raw) return list(404, 'Fant ikke lastebilen.');
-    const t = { ...withMonths(raw), settled: all('SELECT s.id, s.name, s.month, p.amount FROM settlement_posts p JOIN settlements s ON s.id = p.settlement_id WHERE p.truck_id = ? AND s.month LIKE ? ORDER BY s.month, s.nr', raw.id, `${aar}-%`) };
+    const t = { ...withMonths(raw), first, settled: all('SELECT s.id, s.name, s.month, p.amount FROM settlement_posts p JOIN settlements s ON s.id = p.settlement_id WHERE p.truck_id = ? AND s.month LIKE ? ORDER BY s.month, s.nr', raw.id, `${aar}-%`) };
     if (!post) return send(res, 200, ledgerPage(me, t, aar, common, year, { saved: query.get('lagret') === '1' }));
     const f = await readForm(req), chosen = pickYear(f.get('aar'));
     if (!chosen) return list(400, 'Velg et gyldig år.');

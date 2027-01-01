@@ -605,6 +605,15 @@ test('avregning: godkjennes før beløpene legges på bilene, og kan angres', as
   await send(`${base}/${id}/fjern`); for (const x of [a, b]) await send(`/kostnader/${x}/slett`);
 });
 
+test('bilregnskap: tomme år før det første med innkjørt vises ikke', async () => {
+  const admin = (await login(ADMIN, PW)).cookie, send = (url, form = {}) => call('POST', url, { cookie: admin, form }), nå = new Date(clock).getFullYear();
+  const id = (await send('/kostnader/ny', { reg: 'EF 77777' })).to.split('/').pop();
+  const år = async (url, aar) => [...(await call('GET', `${url}?aar=${aar}`, { cookie: admin })).text.match(/aria-label="Velg år">([\s\S]*?)<\/nav>/)[1].matchAll(/>(\d{4})</g)].map(m => Number(m[1]));
+  await send('/regnskap/' + id, { aar: '2011', 'inn-03': '500' });
+  for (const url of ['/regnskap', '/regnskap/' + id]) { assert.deepEqual(await år(url, 2012), [2011, 2012, 2013]); assert.deepEqual(await år(url, 2011), [2011, 2012]); assert.deepEqual(await år(url, nå + 1), [nå, nå + 1, nå + 2]); }
+  await send(`/kostnader/${id}/slett`); assert.ok(!(await år('/regnskap', 2012)).includes(2011));
+});
+
 test('avregning: beløp på et tidligere registreringsnummer legges på bilen slik den heter nå', async () => {
   const admin = (await login(ADMIN, PW)).cookie, bruker = await activeUser(admin, 'Skilt', 'skilt@eksempel.no', 'skilt-sitt-passord'), base = '/regnskap/avregning', ren = r => ({ ...r, text: r.text.replace(/[\u00a0\u202f]/g, ' ') });
   const send = async (url, form = {}, cookie = admin) => ren(await call('POST', url, { cookie, form })), hent = async url => ren(await call('GET', url, { cookie: admin }));
