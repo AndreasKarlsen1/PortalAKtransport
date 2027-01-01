@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="nb"><head><meta charset="utf-8"><title>Tester</title></head>
 <body><h1>Tester</h1><pre id="out"></pre>
-<script src="js/ddd.js"></script><script src="js/regler.js"></script><script src="js/demo.js"></script><script src="js/tekst.js"></script><script src="js/mapper.js"></script>
+<script src="js/ddd.js"></script><script src="js/regler.js"></script><script src="js/demo.js"></script><script src="js/tekst.js"></script><script src="js/mapper.js"></script><script src="js/monster.js"></script>
 <script>
 'use strict';
 const lines = []; let failed = 0, n = 0;
@@ -183,6 +183,35 @@ test('uke, to uker og ukehvil forklares', () => {
   eq(why(run(days([540, 540, 540, 540, 540, 0, 0, 540, 540, 540, 540, 570, 0, 0])), 'to ukers kjøretid'), 'Kjørte 90 t 30 min på to uker etter hverandre. Grensen er 90 t. | 30 min for mye');
   eq(why(run(days([0, 480, 480, 480, 480, 480, 480, 480, 0, 0])), 'ukehvil').startsWith('Det gikk 6 døgn '), true);
   eq(why(run(days([480, 480, 480, 480, 480, 0, 0, ...REDUCED, ...REDUCED, 480])), 'ukehvil'), 'Ingen normal ukehvil (45 t) i to uker på rad. Den lengste korte ukehvilen var 39 t 15 min. | 5 t 45 min for lite');
+});
+/* ---- Mønster ---- */
+const monster = (r, zone = 'UTC') => Monster.finn(r, r.violations, r.start, r.end, zone).map(p => p.tittel + ' ' + p.treff.length);
+const drive = (...p) => { const len = p.reduce((n, x) => n + x[1], 0); return [['R', 360], ...p, ['R', DAY - 360 - len]]; }; // et døgn som starter kl. 06
+const fri = n => [['R', n * DAY]], ok = drive(['D', 240]);
+test('mønster: to brudd er for lite', () => eq(monster(run([...drive(['D', 400]), ...drive(['D', 400])])), []));
+test('mønster: pausen kommer for sent eller er for kort', () => {
+  const sen = drive(['D', 200], ['R', 15], ['D', 80]), kort = drive(['D', 200], ['R', 40], ['D', 120]);
+  eq(monster(run([...sen, ...sen, ...sen])), ['Samme type brudd går igjen 3', 'Pausen kommer litt for sent 3', 'Pausen glipper på samme tid av dagen 3']);
+  eq(monster(run([...kort, ...kort, ...kort])), ['Samme type brudd går igjen 3', 'Føreren stopper, men pausen er for kort 3', 'Pausen glipper på samme tid av dagen 3']);
+});
+test('mønster: få minutter for andre brudd enn pause', () => eq(monster(run(Array(4).fill([...drive(['D', 270], ['R', 45], ['D', 270], ['R', 45], ['D', 70]), ...fri(6)]).flat())).includes('Det er snakk om få minutter 4'), true));
+test('mønster: feil rekkefølge og ingen pause', () => {
+  const feil = drive(['D', 120], ['R', 30], ['D', 150], ['R', 20], ['D', 60]), uten = drive(['D', 400]);
+  eq(monster(run([...feil, ...feil, ...feil])).includes('Pausen deles i feil rekkefølge 3'), true);
+  eq(monster(run([...uten, ...uten, ...uten])).includes('Føreren kjører uten å stoppe 3'), true);
+});
+test('mønster: ukedag, hver uke og lokal tid', () => {
+  const uke = [...ok, ...drive(['D', 400]), ...fri(5)], t = monster(run([...uke, ...uke, ...uke, ...uke]));
+  eq(t.includes('Bruddene skjer på tirsdager 4'), true); eq(t.includes('Det skjer nesten hver uke 4'), true);
+  const sent = [['R', 1400], ['D', 300], ['R', 7 * DAY - 1700]]; // mandag 23:20 UTC er tirsdag i Norge
+  eq(monster(run([...sent, ...sent, ...sent], { zone: 'Europe/Oslo' }), 'Europe/Oslo').includes('Bruddene skjer på tirsdager 3'), true);
+});
+test('mønster: spredte brudd gir ingen ukedag', () => { const b = drive(['D', 400]); eq(monster(run([...b, ...b, ...b, ...b, ...b])).some(x => x.includes('skjer på')), false); });
+test('mønster: korte døgnhviler brukt opp', () => { const s = [['W', 900], ['R', 540]]; eq(monster(run([['R', 600], ...Array(6).fill(s).flat(), ['W', 600], ['R', 900]])).includes('De korte døgnhvilene brukes opp 3'), true); });
+test('mønster: flere og færre brudd, uavhengig av ferie', () => {
+  const b = drive(['D', 400]), god = Array(10).fill(ok).flat(), ille = Array(10).fill(b).flat();
+  eq(monster(run([...god, ...fri(20), ...ille])).includes('Det blir flere brudd 10'), true);
+  eq(monster(run([...ille, ...fri(20), ...god])).includes('Det blir færre brudd 10'), true);
 });
 /* ---- Mapper ---- */
 test('mappenavn fra førerkort og bil', () => {

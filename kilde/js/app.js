@@ -17,6 +17,7 @@
   const EVENTS = { 1: 'Ugyldig kort satt inn', 2: 'Kortkonflikt', 3: 'Tidsoverlapping', 4: 'Kjøring uten gyldig kort', 5: 'Kort satt inn under kjøring', 6: 'Forrige kortøkt ikke riktig avsluttet', 7: 'Fartsoverskridelse', 8: 'Strømbrudd', 9: 'Feil i bevegelsesdata', 10: 'Bevegelseskonflikt', 11: 'Tidskonflikt', 12: 'Kommunikasjonsfeil' };
 
   let drivers = new Map(), selected = null, period = 'alt', range = { from: '', to: '' }, current = null, isDemo = false, stored = false;
+  let patterns = [];
   let show = 'alle', onlyHits = false, openSettings = false, allWeeks = false, allDays = false, allFerries = false, withYear = false;
   const { tid, dogn, forklar } = Tekst;
   const ORDER = ['MSI', 'VSI', 'SI', 'MI', 'OBS'];
@@ -106,6 +107,7 @@
     withYear = parts(from).getUTCFullYear() !== parts(to - 1).getUTCFullYear();
     const within = (a, b) => a < to && b > from;
     const violations = res.violations.filter(v => within(v.from, v.to));
+    patterns = Monster.finn(res, violations, from, to, options.zone, options.unknownAsRest);
     if (show !== 'alle' && !violations.some(shown)) show = 'alle';
     const gaps = Regler.gaps(res.segs).filter(g => within(g.from, g.to));
     const ferries = Regler.ferries(d.conditions).filter(f => f.from < to && f.to >= from);
@@ -145,10 +147,18 @@
 
   const moreButton = (key, n, what) => `<button class="no-print all" data-all="${key}">Vis alle ${n} ${what}</button>`;
 
-  /* Filteret er enten en alvorlighet (MSI) eller en regel (r0–r4). */
-  const shown = v => show === 'alle' || (show[0] === 'r' ? CHECKS[show[1]][2].includes(v.rule) : v.sev === show);
+  /* Filteret er en alvorlighet (MSI), en regel (r0–r4) eller et mønster (m0, m1 …). */
+  const shown = v => show === 'alle' || (show[0] === 'r' ? CHECKS[show[1]][2].includes(v.rule) : show[0] === 'm' ? !!patterns[show.slice(1)]?.treff.includes(v) : v.sev === show);
 
-  const jumpHtml = list => `<nav class="jump no-print" aria-label="Gå til">${[['s-svar', 'Resultat'], list.length && ['s-feil', 'Brudd'], ['s-uker', 'Uke for uke'], ['s-dager', 'Dag for dag'], ['s-ferge', 'Ferge'], ['s-mer', 'Detaljer']].filter(Boolean).map(([id, l]) => `<button data-jump="${id}">${l}</button>`).join('')}</nav>`;
+  const jumpHtml = list => `<nav class="jump no-print" aria-label="Gå til">${[['s-svar', 'Resultat'], patterns.length && ['s-monster', 'Mønster'], list.length && ['s-feil', 'Brudd'], ['s-uker', 'Uke for uke'], ['s-dager', 'Dag for dag'], ['s-ferge', 'Ferge'], ['s-mer', 'Detaljer']].filter(Boolean).map(([id, l]) => `<button data-jump="${id}">${l}</button>`).join('')}</nav>`;
+
+  /* Merknad når flere brudd peker samme vei. Sier også fra når det ikke er noe tydelig mønster. */
+  function patternHtml(list) {
+    const n = list.filter(v => v.sev !== 'OBS').length;
+    if (!n) return '';
+    if (!patterns.length) return `<p class="msg note">${n < 3 ? 'Det er for få brudd til å se etter et mønster.' : 'Programmet fant ikke noe tydelig mønster i bruddene.'}</p>`;
+    return `<section id="s-monster" class="note"><h2>${badge('M')}Merknad: mønster i bruddene</h2><ul class="patterns">${patterns.map((p, i) => `<li><h3>${p.tittel}</h3><p>${p.tekst}</p><p class="tip"><b>Forslag:</b> ${p.rad}</p><button class="no-print" data-show="m${i}" aria-pressed="${show === 'm' + i}">Vis ${p.treff.length === n ? 'bruddene' : 'disse ' + p.treff.length}</button></li>`).join('')}</ul><p class="notes">Merknaden bygger bare på bruddene i valgt periode, og den sier ikke hvorfor de skjer. Snakk med føreren før du konkluderer.</p></section>`;
+  }
 
   /* Regel for regel: hva er i orden, og hva må sjekkes. */
   function checksHtml(list, gaps) {
@@ -173,9 +183,9 @@
     const groups = ORDER.map(s => [s, list.filter(v => v.sev === s)]).filter(g => g[1].length);
     const chips = groups.length > 1 ? `<div class="chips no-print" role="group" aria-label="Vis brudd etter alvorlighet">${chip('alle', 'Alle', list.length)}${groups.map(([s, g]) => chip(s, SEV[s][0], g.length)).join('')}</div>` : '';
     return `<section id="s-svar" class="result ${n ? 'bad' : obs || gaps.length ? 'look' : 'good'}"><h2>${title}</h2>${text ? `<p>${text}</p>` : ''}${gapHtml(gaps)}
-      ${checksHtml(list, gaps)}</section>
+      ${checksHtml(list, gaps)}</section>${patternHtml(list)}
       <section><h2>Tid i perioden</h2><dl class="facts">${fact('D', 'Kjøring', tid(sum('D')))}${fact('W', 'Annet arbeid', tid(sum('W')))}${fact('A', 'Tilgjengelighet', tid(sum('A')))}${fact('R', 'Pause/hvile', dogn(sum('R') + asRest), asRest ? `${dogn(asRest)} er ikke registrert, men regnet som hvile` : '')}${unknown && !asRest ? fact('U', 'Ikke registrert', dogn(unknown)) : ''}${fact('F', 'Ferge/tog', `${ferries.length} ${ferries.length === 1 ? 'tur' : 'turer'}`)}</dl></section>` +
-      (list.length ? `<section id="s-feil"><h2>${n ? 'Hva er feil?' : 'Hva bør sjekkes?'}</h2>${chips}${show[0] === 'r' ? `<p class="only">Viser bare <b>${CHECKS[show[1]][0].toLowerCase()}</b>. <button data-show="alle">Vis alle</button></p>` : ''}<div class="cards">${groups.flatMap(g => g[1]).filter(shown).map(card).join('')}</div></section>` : '');
+      (list.length ? `<section id="s-feil"><h2>${n ? 'Hva er feil?' : 'Hva bør sjekkes?'}</h2>${chips}${show[0] === 'r' || show[0] === 'm' ? `<p class="only">Viser bare <b>${show[0] === 'm' ? patterns[show.slice(1)].tittel : CHECKS[show[1]][0].toLowerCase()}</b>. <button data-show="alle">Vis alle</button></p>` : ''}<div class="cards">${groups.flatMap(g => g[1]).filter(shown).map(card).join('')}</div></section>` : '');
   }
 
   /* Lange hull regnes som hvile, og må derfor ikke se ut som godkjent tid. */
@@ -282,6 +292,7 @@
     const { d, violations, gaps, ferries } = current;
     const rows = [['Fører', 'Kortnummer', 'Alvorlighet', 'Regel', 'Hjemmel', 'Fra', 'Til', 'Registrert (t:min)', 'Krav (t:min)', 'Beskrivelse', 'Usikkert grunnlag']];
     for (const v of violations) rows.push([`${d.surname}, ${d.firstNames}`, d.cardNumber, SEV[v.sev][0], v.rule, v.art, fBoth(v.from), fBoth(v.to), v.sev === 'OBS' ? '' : dur(v.value), dur(v.limit), v.text, v.unsure ? 'ja' : '']);
+    for (const p of patterns) rows.push([`${d.surname}, ${d.firstNames}`, d.cardNumber, 'Merknad', 'mønster', '', '', '', '', '', `${p.tittel}. ${p.tekst} ${p.rad}`, '']);
     for (const g of gaps) rows.push([`${d.surname}, ${d.firstNames}`, d.cardNumber, 'Ikke kontrollert', 'mangler data', '', fBoth(g.from), fBoth(g.to), '', '', `Mangler data i ${days(g)} døgn`, 'ja']);
     for (const f of ferries) rows.push([`${d.surname}, ${d.firstNames}`, d.cardNumber, 'Opplysning', 'ferge/tog', '', f.noStart ? '' : fBoth(f.from), f.noEnd ? '' : fBoth(f.to), f.noEnd || f.noStart ? '' : dur(f.to - f.from), '', 'Ferge/tog registrert i fartsskriveren', '']);
     const a = document.createElement('a');
@@ -320,7 +331,7 @@
   $('report').addEventListener('click', e => {
     const chip = e.target.closest('[data-show]');
     if (chip) {
-      const rule = chip.closest('.checks');
+      const rule = chip.closest('.checks, .patterns');
       show = rule && show === chip.dataset.show ? 'alle' : chip.dataset.show; render();
       if (rule && show !== 'alle') $('s-feil').scrollIntoView({ block: 'start' });
       document.querySelector(`[data-show="${show}"]`)?.focus({ preventScroll: true }); return;

@@ -62,6 +62,8 @@ section[id], #s-mer { scroll-margin-top: 60px; }
 li.bad .mark { background: var(--critical); } li.look .mark { background: var(--warning); color: #191919; } .checks button .txt { text-decoration: underline; text-underline-offset: 3px; }
 .only { margin-bottom: 12px; } .only button { margin-left: 8px; padding: 3px 10px; }
 .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px 24px; margin: 0; } .facts div { align-content: start; display: grid; grid-template-columns: 30px 1fr; gap: 0 12px; } .facts .badge { grid-row: 1 / 3; margin-top: 4px; } .facts dt { color: var(--ink2); font-size: 13px; } .facts dd { margin: 0; font-size: 18px; font-weight: 600; } .facts dd small { display: block; font-size: 13px; font-weight: 400; }
+section.note { border-left: 6px solid #7a4fc9; } .msg.note { border-left-color: #7a4fc9; margin-bottom: 16px; } .badge.M { background: #7a4fc9; }
+.patterns { list-style: none; margin: 0 0 12px; padding: 0; } .patterns li { padding: 12px 0; border-top: 1px solid var(--grid); } .patterns .tip { margin: 4px 0 10px; } .patterns button[aria-pressed=true] { background: var(--ink); border-color: var(--ink); color: var(--surface); }
 .card-top { display: flex; align-items: center; gap: 10px; } .wrest { display: flex; gap: 10px; align-items: flex-start; } .wrest span:last-child { padding-top: 3px; } .meter span .ico { color: var(--D); margin-right: 6px; } td.act .badge { width: 24px; height: 24px; margin-right: 10px; vertical-align: middle; } td.act .badge .ico { width: 16px; height: 16px; }
 .amount { display: flex; align-items: center; gap: 6px; white-space: nowrap; } .amount .ico { width: 16px; height: 16px; } .amount.D .ico { color: var(--D); } .amount.W .ico { color: var(--W); } .amount.A .ico { color: var(--A); }
 .flag { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 13px; color: #fff; background: #c42b2c; }
@@ -143,6 +145,7 @@ details.more > summary { cursor: pointer; font-weight: 600; } details.more[open]
   <symbol id="i-R" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" d="M2.5 5v14M2.5 16h19v3"/><circle cx="7" cy="11" r="2.4" fill="currentColor"/><path fill="currentColor" d="M11 8.5h6a4.5 4.5 0 0 1 4.5 4.5v1.5H11z"/></symbol>
   <symbol id="i-U" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" d="M8 8.5a4 4 0 1 1 5.6 3.7c-1.1.5-1.6 1.2-1.6 2.6"/><circle cx="12" cy="19.2" r="1.7" fill="currentColor"/></symbol>
   <symbol id="i-F" viewBox="0 0 24 24"><path fill="currentColor" d="M2 14h20l-3 6H5z"/><path fill="none" stroke="currentColor" stroke-width="2.4" d="M6.5 14V9h11v5M12 9V4"/></symbol>
+  <symbol id="i-M" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" d="M9 17.5c0-2.2-3-3.6-3-7.3a6 6 0 0 1 12 0c0 3.7-3 5.1-3 7.3zM10 21h4"/></symbol>
   <symbol id="i-ok" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" d="m5 12.5 5 5L19.5 7"/></symbol>
 </svg>
 <script>
@@ -1164,6 +1167,105 @@ details.more > summary { cursor: pointer; font-weight: 600; } details.more[open]
 })(typeof window !== 'undefined' ? window : globalThis);
 </script>
 <script>
+/* Leter etter mønstre i bruddene. Minst tre brudd må peke samme vei, så tilfeldigheter ikke blir kalt mønstre. Tid er minutter. */
+(function (root) {
+  'use strict';
+  const MIN = 3, DAY = 1440, H = 60, NEAR = 15;
+  const DAILY = ['pause', 'daglig kjøretid', 'døgnhvil'], DRIVING = ['pause', 'daglig kjøretid', 'ukentlig kjøretid', 'to ukers kjøretid'];
+  const GROUPS = [
+    [['pause'], 'for lang kjøring uten pause', 'Legg inn pausen i ruten før turen starter, og stopp i god tid før 4 t 30 min.'],
+    [['daglig kjøretid'], 'for mye kjøring per dag', 'Se på lengden på turene. 10 t kjøring er bare lov to dager i uken.'],
+    [['døgnhvil'], 'for kort døgnhvil', 'Se på når dagen starter og slutter. Hvilen må være ferdig innen 24 timer etter forrige hvile.'],
+    [['ukentlig kjøretid', 'to ukers kjøretid'], 'for mye kjøring per uke', 'Fordel turene jevnere mellom ukene eller mellom førerne.'],
+    [['ukehvil'], 'ukehvil som mangler eller kommer for sent', 'Planlegg ukehvilen først, og legg turene rundt den.']
+  ];
+  const DAYS = ['søndager', 'mandager', 'tirsdager', 'onsdager', 'torsdager', 'fredager', 'lørdager'];
+  const pad = n => String(n).padStart(2, '0');
+
+  /* res: fra Regler.analyze. list: bruddene i valgt periode. Gir [{ tittel, tekst, rad, treff }]. */
+  function finn(res, list, from, to, zone, unknownAsRest = true) {
+    const all = list.filter(v => v.sev !== 'OBS'), out = [], total = all.length;
+    if (total < MIN) return out;
+    const time = v => v.at || v.from, local = t => t + Regler.offset(t, zone), date = t => Math.floor(local(t) / DAY);
+    const most = (n, of, share) => n >= MIN && n / of >= share;
+    const av = (n, of, what = 'bruddene') => (n === of ? `Alle ${n} ${what}` : `${n} av de ${of} ${what}`);
+    const add = (tittel, tekst, rad, treff) => out.push({ tittel, tekst, rad, treff });
+
+    // Samme regel igjen og igjen
+    for (const [rules, name, tip] of GROUPS) {
+      const hits = all.filter(v => rules.includes(v.rule));
+      if (most(hits.length, total, 0.5)) add('Samme type brudd går igjen', `${av(hits.length, total)} gjelder ${name}.`, tip, hits);
+    }
+
+    // Hva som gikk galt med pausen
+    const pauses = all.filter(v => v.rule === 'pause');
+    const kinds = { sen: [], kort: [], rekke: [], ingen: [] };
+    for (const v of pauses) {
+      const b = breaks(res.segs, v.from, v.to, unknownAsRest), i = b.findIndex(x => x >= 30);
+      if (v.value - v.limit <= NEAR) kinds.sen.push(v);
+      else if (i >= 0 && b.slice(i + 1).some(x => x >= 15 && x < 30)) kinds.rekke.push(v);
+      else if (b.some(x => x >= 15)) kinds.kort.push(v);
+      else kinds.ingen.push(v);
+    }
+    const late = most(kinds.sen.length, pauses.length, 0.6);
+    if (late) add('Pausen kommer litt for sent', `${av(kinds.sen.length, pauses.length, 'pausebruddene')} er på ${NEAR} min eller mindre.`, 'Start pausen et kvarter tidligere. Ved delt pause må også den siste delen på 30 min starte før 4 t 30 min kjøring.', kinds.sen);
+    if (most(kinds.rekke.length, pauses.length, 0.6)) add('Pausen deles i feil rekkefølge', `${av(kinds.rekke.length, pauses.length, 'pausebruddene')} har den lange delen først.`, 'Ved delt pause må delen på minst 15 min komme først, og delen på minst 30 min til slutt.', kinds.rekke);
+    if (most(kinds.kort.length, pauses.length, 0.6)) add('Føreren stopper, men pausen er for kort', `${av(kinds.kort.length, pauses.length, 'pausebruddene')} har en pause underveis som ikke var lang nok.`, 'Pausen må være på 45 min, eller deles i minst 15 min og så minst 30 min.', kinds.kort);
+    if (most(kinds.ingen.length, pauses.length, 0.6)) add('Føreren kjører uten å stoppe', `${av(kinds.ingen.length, pauses.length, 'pausebruddene')} har ingen pause på minst 15 min underveis.`, 'Finn faste stoppesteder på ruten før 4 t 30 min er kjørt.', kinds.ingen);
+
+    // Hvilen er over 9 t, men de tre tillatte korte hvilene er brukt opp
+    const rests = all.filter(v => v.rule === 'døgnhvil'), used = rests.filter(v => v.limit === 11 * H && v.value >= 9 * H);
+    if (most(used.length, rests.length, 0.6)) add('De korte døgnhvilene brukes opp', `${av(used.length, rests.length, 'bruddene på døgnhvil')} kom etter at de tre tillatte korte hvilene var brukt.`, 'Legg inn en døgnhvil på 11 t tidligere i uken.', used);
+
+    // Små overskridelser
+    const diff = v => (DRIVING.includes(v.rule) ? v.value - v.limit : v.rule === 'døgnhvil' ? v.limit - v.value : Infinity);
+    const near = all.filter(v => diff(v) <= NEAR);
+    if (most(near.length, total, 0.6) && !(late && near.length - kinds.sen.length < MIN)) add('Det er snakk om få minutter', `${av(near.length, total)} er på ${NEAR} min eller mindre.`, 'Litt bedre margin i planen er trolig nok til å unngå disse.', near);
+
+    // Ukedag. Flere brudd samme dag teller som én dag.
+    const daily = all.filter(v => DAILY.includes(v.rule)), dates = new Set(daily.map(v => date(time(v))));
+    for (let d = 0; d < 7; d++) {
+      const same = [...dates].filter(x => (x + 4) % 7 === d); // dag 0 var en torsdag
+      if (most(same.length, dates.size, 0.6)) add(`Bruddene skjer på ${DAYS[d]}`, `${same.length} av ${dates.size} dager med brudd er ${DAYS[d]}.`, `Sammenlign turene på ${DAYS[d]} med resten av uken.`, daily.filter(v => same.includes(date(time(v)))));
+    }
+
+    // Klokkeslett for når pausen skulle vært tatt
+    const clock = pauses.filter(v => v.at).map(v => [((local(v.at) % DAY) + DAY) % DAY, v]);
+    let best = { n: [], a: 0 };
+    for (let h = 0; h < 24; h++) { const n = clock.filter(c => (c[0] - h * H + DAY) % DAY < 3 * H).map(c => c[1]); if (n.length > best.n.length) best = { n, a: h }; }
+    if (most(best.n.length, pauses.length, 0.6)) add('Pausen glipper på samme tid av dagen', `${av(best.n.length, pauses.length, 'pausebruddene')} skjer mellom kl. ${pad(best.a)} og ${pad((best.a + 3) % 24)}.`, `Planlegg pausen før kl. ${pad(best.a)} på disse turene.`, best.n);
+
+    // Uke etter uke, og om det blir flere eller færre. Regnes mot dager med kjøring, så ferie og hull ikke forstyrrer.
+    const drove = new Set();
+    for (const s of res.segs) if (s.t === 'D' && s.e > from && s.s < to) drove.add(date(Math.max(from, s.s)));
+    const week = d => Math.floor((d + 3) / 7), weeks = new Set([...drove].map(week)), hitWeeks = new Set(daily.map(v => week(date(time(v)))));
+    if (weeks.size >= 4 && hitWeeks.size / weeks.size >= 0.75) add('Det skjer nesten hver uke', `Det er brudd i ${hitWeeks.size} av ${weeks.size} uker med kjøring.`, 'Når det gjentar seg så ofte, bør kjøreplanen endres, ikke bare enkeltturene.', daily);
+    const sorted = [...drove].sort((a, b) => a - b), mid = sorted[Math.floor(sorted.length / 2)];
+    if (sorted.length >= 16 && daily.length >= 6) {
+      const last = daily.filter(v => date(time(v)) >= mid), early = daily.filter(v => date(time(v)) < mid);
+      if (last.length - early.length >= MIN && last.length >= 2 * early.length) add('Det blir flere brudd', `${early.length} brudd i første halvdel av perioden, ${last.length} i siste.`, 'Se etter hva som er nytt: rute, kunde, bil eller tider.', last);
+      if (early.length - last.length >= MIN && early.length >= 2 * last.length) add('Det blir færre brudd', `${early.length} brudd i første halvdel av perioden, ${last.length} i siste.`, 'Utviklingen går riktig vei.', early);
+    }
+    return out;
+  }
+
+  /* Pausene i rekkefølge mellom to tidspunkt. Tid uten registrering regnes som pause når innstillingen er på. */
+  function breaks(segs, a, b, unknownAsRest) {
+    const out = [];
+    let end = null;
+    for (const s of segs) {
+      if (s.e <= a || s.s >= b || !(s.t === 'R' || (s.t === 'U' && unknownAsRest) || (s.t === 'A' && s.co))) continue;
+      const len = Math.min(b, s.e) - Math.max(a, s.s);
+      if (end === s.s) out[out.length - 1] += len; else out.push(len);
+      end = s.e;
+    }
+    return out;
+  }
+
+  root.Monster = { finn };
+})(typeof window !== 'undefined' ? window : globalThis);
+</script>
+<script>
 (function () {
   'use strict';
   const $ = id => document.getElementById(id);
@@ -1183,6 +1285,7 @@ details.more > summary { cursor: pointer; font-weight: 600; } details.more[open]
   const EVENTS = { 1: 'Ugyldig kort satt inn', 2: 'Kortkonflikt', 3: 'Tidsoverlapping', 4: 'Kjøring uten gyldig kort', 5: 'Kort satt inn under kjøring', 6: 'Forrige kortøkt ikke riktig avsluttet', 7: 'Fartsoverskridelse', 8: 'Strømbrudd', 9: 'Feil i bevegelsesdata', 10: 'Bevegelseskonflikt', 11: 'Tidskonflikt', 12: 'Kommunikasjonsfeil' };
 
   let drivers = new Map(), selected = null, period = 'alt', range = { from: '', to: '' }, current = null, isDemo = false, stored = false;
+  let patterns = [];
   let show = 'alle', onlyHits = false, openSettings = false, allWeeks = false, allDays = false, allFerries = false, withYear = false;
   const { tid, dogn, forklar } = Tekst;
   const ORDER = ['MSI', 'VSI', 'SI', 'MI', 'OBS'];
@@ -1272,6 +1375,7 @@ details.more > summary { cursor: pointer; font-weight: 600; } details.more[open]
     withYear = parts(from).getUTCFullYear() !== parts(to - 1).getUTCFullYear();
     const within = (a, b) => a < to && b > from;
     const violations = res.violations.filter(v => within(v.from, v.to));
+    patterns = Monster.finn(res, violations, from, to, options.zone, options.unknownAsRest);
     if (show !== 'alle' && !violations.some(shown)) show = 'alle';
     const gaps = Regler.gaps(res.segs).filter(g => within(g.from, g.to));
     const ferries = Regler.ferries(d.conditions).filter(f => f.from < to && f.to >= from);
@@ -1311,10 +1415,18 @@ details.more > summary { cursor: pointer; font-weight: 600; } details.more[open]
 
   const moreButton = (key, n, what) => `<button class="no-print all" data-all="${key}">Vis alle ${n} ${what}</button>`;
 
-  /* Filteret er enten en alvorlighet (MSI) eller en regel (r0–r4). */
-  const shown = v => show === 'alle' || (show[0] === 'r' ? CHECKS[show[1]][2].includes(v.rule) : v.sev === show);
+  /* Filteret er en alvorlighet (MSI), en regel (r0–r4) eller et mønster (m0, m1 …). */
+  const shown = v => show === 'alle' || (show[0] === 'r' ? CHECKS[show[1]][2].includes(v.rule) : show[0] === 'm' ? !!patterns[show.slice(1)]?.treff.includes(v) : v.sev === show);
 
-  const jumpHtml = list => `<nav class="jump no-print" aria-label="Gå til">${[['s-svar', 'Resultat'], list.length && ['s-feil', 'Brudd'], ['s-uker', 'Uke for uke'], ['s-dager', 'Dag for dag'], ['s-ferge', 'Ferge'], ['s-mer', 'Detaljer']].filter(Boolean).map(([id, l]) => `<button data-jump="${id}">${l}</button>`).join('')}</nav>`;
+  const jumpHtml = list => `<nav class="jump no-print" aria-label="Gå til">${[['s-svar', 'Resultat'], patterns.length && ['s-monster', 'Mønster'], list.length && ['s-feil', 'Brudd'], ['s-uker', 'Uke for uke'], ['s-dager', 'Dag for dag'], ['s-ferge', 'Ferge'], ['s-mer', 'Detaljer']].filter(Boolean).map(([id, l]) => `<button data-jump="${id}">${l}</button>`).join('')}</nav>`;
+
+  /* Merknad når flere brudd peker samme vei. Sier også fra når det ikke er noe tydelig mønster. */
+  function patternHtml(list) {
+    const n = list.filter(v => v.sev !== 'OBS').length;
+    if (!n) return '';
+    if (!patterns.length) return `<p class="msg note">${n < 3 ? 'Det er for få brudd til å se etter et mønster.' : 'Programmet fant ikke noe tydelig mønster i bruddene.'}</p>`;
+    return `<section id="s-monster" class="note"><h2>${badge('M')}Merknad: mønster i bruddene</h2><ul class="patterns">${patterns.map((p, i) => `<li><h3>${p.tittel}</h3><p>${p.tekst}</p><p class="tip"><b>Forslag:</b> ${p.rad}</p><button class="no-print" data-show="m${i}" aria-pressed="${show === 'm' + i}">Vis ${p.treff.length === n ? 'bruddene' : 'disse ' + p.treff.length}</button></li>`).join('')}</ul><p class="notes">Merknaden bygger bare på bruddene i valgt periode, og den sier ikke hvorfor de skjer. Snakk med føreren før du konkluderer.</p></section>`;
+  }
 
   /* Regel for regel: hva er i orden, og hva må sjekkes. */
   function checksHtml(list, gaps) {
@@ -1339,9 +1451,9 @@ details.more > summary { cursor: pointer; font-weight: 600; } details.more[open]
     const groups = ORDER.map(s => [s, list.filter(v => v.sev === s)]).filter(g => g[1].length);
     const chips = groups.length > 1 ? `<div class="chips no-print" role="group" aria-label="Vis brudd etter alvorlighet">${chip('alle', 'Alle', list.length)}${groups.map(([s, g]) => chip(s, SEV[s][0], g.length)).join('')}</div>` : '';
     return `<section id="s-svar" class="result ${n ? 'bad' : obs || gaps.length ? 'look' : 'good'}"><h2>${title}</h2>${text ? `<p>${text}</p>` : ''}${gapHtml(gaps)}
-      ${checksHtml(list, gaps)}</section>
+      ${checksHtml(list, gaps)}</section>${patternHtml(list)}
       <section><h2>Tid i perioden</h2><dl class="facts">${fact('D', 'Kjøring', tid(sum('D')))}${fact('W', 'Annet arbeid', tid(sum('W')))}${fact('A', 'Tilgjengelighet', tid(sum('A')))}${fact('R', 'Pause/hvile', dogn(sum('R') + asRest), asRest ? `${dogn(asRest)} er ikke registrert, men regnet som hvile` : '')}${unknown && !asRest ? fact('U', 'Ikke registrert', dogn(unknown)) : ''}${fact('F', 'Ferge/tog', `${ferries.length} ${ferries.length === 1 ? 'tur' : 'turer'}`)}</dl></section>` +
-      (list.length ? `<section id="s-feil"><h2>${n ? 'Hva er feil?' : 'Hva bør sjekkes?'}</h2>${chips}${show[0] === 'r' ? `<p class="only">Viser bare <b>${CHECKS[show[1]][0].toLowerCase()}</b>. <button data-show="alle">Vis alle</button></p>` : ''}<div class="cards">${groups.flatMap(g => g[1]).filter(shown).map(card).join('')}</div></section>` : '');
+      (list.length ? `<section id="s-feil"><h2>${n ? 'Hva er feil?' : 'Hva bør sjekkes?'}</h2>${chips}${show[0] === 'r' || show[0] === 'm' ? `<p class="only">Viser bare <b>${show[0] === 'm' ? patterns[show.slice(1)].tittel : CHECKS[show[1]][0].toLowerCase()}</b>. <button data-show="alle">Vis alle</button></p>` : ''}<div class="cards">${groups.flatMap(g => g[1]).filter(shown).map(card).join('')}</div></section>` : '');
   }
 
   /* Lange hull regnes som hvile, og må derfor ikke se ut som godkjent tid. */
@@ -1448,6 +1560,7 @@ details.more > summary { cursor: pointer; font-weight: 600; } details.more[open]
     const { d, violations, gaps, ferries } = current;
     const rows = [['Fører', 'Kortnummer', 'Alvorlighet', 'Regel', 'Hjemmel', 'Fra', 'Til', 'Registrert (t:min)', 'Krav (t:min)', 'Beskrivelse', 'Usikkert grunnlag']];
     for (const v of violations) rows.push([`${d.surname}, ${d.firstNames}`, d.cardNumber, SEV[v.sev][0], v.rule, v.art, fBoth(v.from), fBoth(v.to), v.sev === 'OBS' ? '' : dur(v.value), dur(v.limit), v.text, v.unsure ? 'ja' : '']);
+    for (const p of patterns) rows.push([`${d.surname}, ${d.firstNames}`, d.cardNumber, 'Merknad', 'mønster', '', '', '', '', '', `${p.tittel}. ${p.tekst} ${p.rad}`, '']);
     for (const g of gaps) rows.push([`${d.surname}, ${d.firstNames}`, d.cardNumber, 'Ikke kontrollert', 'mangler data', '', fBoth(g.from), fBoth(g.to), '', '', `Mangler data i ${days(g)} døgn`, 'ja']);
     for (const f of ferries) rows.push([`${d.surname}, ${d.firstNames}`, d.cardNumber, 'Opplysning', 'ferge/tog', '', f.noStart ? '' : fBoth(f.from), f.noEnd ? '' : fBoth(f.to), f.noEnd || f.noStart ? '' : dur(f.to - f.from), '', 'Ferge/tog registrert i fartsskriveren', '']);
     const a = document.createElement('a');
@@ -1486,7 +1599,7 @@ details.more > summary { cursor: pointer; font-weight: 600; } details.more[open]
   $('report').addEventListener('click', e => {
     const chip = e.target.closest('[data-show]');
     if (chip) {
-      const rule = chip.closest('.checks');
+      const rule = chip.closest('.checks, .patterns');
       show = rule && show === chip.dataset.show ? 'alle' : chip.dataset.show; render();
       if (rule && show !== 'alle') $('s-feil').scrollIntoView({ block: 'start' });
       document.querySelector(`[data-show="${show}"]`)?.focus({ preventScroll: true }); return;
