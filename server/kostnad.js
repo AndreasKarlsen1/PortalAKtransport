@@ -48,18 +48,19 @@ function regnManed(m) {
 // Utgiftene til en bil i en måned: det som er ført, ellers bilens egen beregning, ellers den felles kostnaden per km.
 function utgift(bil, maned, felles, kmIAret) {
   const fort = bil.months.find(m => m.month === maned);
-  if (fort) return { kr: regnManed(fort).sum, kilde: 'ført' };
+  if (fort) return { kr: regnManed(fort).sum + (bil.fuel?.[maned] || 0), kilde: 'ført' };
   const c = regnKalkyle(bil.data);
-  if (c.sumPerKm > 0) return { kr: c.sum - c.diesel + (bil.diesel?.[maned] ?? c.diesel), kilde: 'beregnet' };
+  if (c.sumPerKm > 0) return { kr: c.sum - c.diesel + dieselI(bil, maned).kr, kilde: 'beregnet' };
   return felles && kmIAret ? { kr: felles * kmIAret / 12, kilde: 'felles kostnad' } : { kr: null, kilde: '' };
 }
 
-// Diesel i en måned: ført måned, beløpet du selv har skrevet, eller beregningen.
+// Diesel i en måned: ført måned eller beløpet du selv har skrevet, pluss fyllinger hentet fra rapporter. Uten noe av dette gjelder beregningen.
 function dieselI(bil, maned) {
-  const fort = bil.months.find(m => m.month === maned), c = regnKalkyle(bil.data), egen = bil.diesel?.[maned];
-  if (fort) return { kr: fort.diesel, kilde: 'ført' };
+  const fort = bil.months.find(m => m.month === maned), c = regnKalkyle(bil.data), egen = bil.diesel?.[maned], hentet = bil.fuel?.[maned];
+  if (fort) return { kr: fort.diesel + (hentet || 0), kilde: 'ført', hentet };
   if (!(c.sumPerKm > 0)) return { kr: null, kilde: '' };
-  return egen === undefined ? { kr: c.diesel, kilde: 'beregnet' } : { kr: egen, kilde: 'egen' };
+  if (egen !== undefined) return { kr: egen + (hentet || 0), kilde: 'egen', egen, hentet };
+  return hentet === undefined ? { kr: c.diesel, kilde: 'beregnet' } : { kr: hentet, kilde: 'hentet', hentet };
 }
 
 // Summerer bare biler som har både innkjørt beløp og utgifter, så summen ikke blander biler som mangler tall.

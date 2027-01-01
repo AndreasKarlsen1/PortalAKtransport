@@ -9,6 +9,7 @@ const { sorterFiler } = require('./timelister.js');
 const { oppsummer } = require('./dddmapper.js');
 const { lesTall, lesReg, regnKalkyle, regnManed, fasteBelop, utgift, dieselI, fortjeneste } = require('./kostnad.js');
 const { lesAvregning, lesTrygt, del } = require('./avregning.js');
+const { lesFyllinger } = require('./drivstoff.js');
 require('../kilde/js/demo.js');
 const { Demo } = globalThis;
 
@@ -698,6 +699,70 @@ test('avregning: hentes fra e-posten med bare lesetilgang, og én gang', async (
   for (const w of ['koble', 'hent', 'fra']) assert.equal((await gjor(w, {}, bruker)).status, 403);
   for (const [, id] of [...(await side()).matchAll(/avregning\/(\d+)\/fjern/g)]) await call('POST', `${base}/${id}/fjern`, { cookie: admin, form: {} });
   falskPost = null;
+});
+
+// En oppdiktet Excel-fil: en zip med delte tekster og ett ark, slik rapportene er bygd opp.
+function lagXlsx(rader) {
+  const zlib = require('node:zlib'), tekster = [], esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;'), kol = i => (i > 25 ? 'A' : '') + String.fromCharCode(65 + i % 26);
+  const ark = `<worksheet><sheetData>${rader.map((r, y) => `<row r="${y + 1}">${r.map((v, i) => v === '' ? `<c r="${kol(i)}${y + 1}"/>` : typeof v === 'number' ? `<c r="${kol(i)}${y + 1}"><v>${v}</v></c>` : `<c r="${kol(i)}${y + 1}" t="s"><v>${tekster.push(v) - 1}</v></c>`).join('')}</row>`).join('')}</sheetData></worksheet>`;
+  const filer = [['xl/worksheets/sheet1.xml', ark], ['xl/sharedStrings.xml', `<sst>${tekster.map(t => `<si><t>${esc(t)}</t></si>`).join('')}</sst>`]], lokale = [], liste = [];
+  let pos = 0;
+  for (const [navn, innhold] of filer) {
+    const data = zlib.deflateRawSync(Buffer.from(innhold)), l = Buffer.alloc(30), c = Buffer.alloc(46);
+    l.writeUInt32LE(0x04034b50, 0); l.writeUInt16LE(8, 8); l.writeUInt16LE(navn.length, 26);
+    c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(8, 10); c.writeUInt32LE(data.length, 20); c.writeUInt16LE(navn.length, 28); c.writeUInt32LE(pos, 42);
+    lokale.push(l, Buffer.from(navn), data); liste.push(c, Buffer.from(navn)); pos += 30 + navn.length + data.length;
+  }
+  const e = Buffer.alloc(22); e.writeUInt32LE(0x06054b50, 0); e.writeUInt16LE(2, 8); e.writeUInt16LE(2, 10); e.writeUInt32LE(pos, 16);
+  return Buffer.concat([...lokale, ...liste, e]);
+}
+const HODE = ['Fakturanummer', 'Kortnavn', 'Bilregnummer', 'Kortnummer', 'Trans dato', 'Sted', 'Varetekst', 'Antall liter', 'Netto_linjebeløp', 'Linjebeløp_ink_MVA', 'Valuta'];
+const dagNr = (y, m, d, t = 0.5) => (Date.UTC(y, m - 1, d) - Date.UTC(1899, 11, 30)) / 864e5 + t;
+
+test('drivstoff: leser kjøpsrapporter, og kjenner igjen samme fylling i arkivet', () => {
+  const linje = ['900', '', 'EF 66661', '1234567890123456789', dagNr(2032, 2, 3, 0.4034722), 'Stasjon & Co', 'Blank Diesel, Liter', 100.5, 1500, 1875, 'NOK'];
+  const a = lesFyllinger(lagXlsx([HODE, linje, linje, [...linje.slice(0, 6), 'Bilvask', '', 80, 100, 'NOK']]));
+  assert.equal(a.andre, 1); assert.equal(a.fyllinger.length, 2); assert.notEqual(a.fyllinger[0].nokkel, a.fyllinger[1].nokkel, 'to like linjer er to fyllinger');
+  const { nokkel, ...x } = a.fyllinger[0]; assert.deepEqual(x, { faktura: '900', kort: '1234567890123456789', reg: 'EF66661', dag: '2032-02-03', vare: 'Blank Diesel, Liter', sted: 'Stasjon & Co', liter: 100.5, netto: 1500, brutto: 1875, valuta: 'NOK' });
+  // Arkivet har andre overskrifter, og bilnummeret under saldo.
+  const arkiv = lesFyllinger(lagXlsx([['Fakturanummer', 'Inngående saldo', 'Sluttsaldo', 'Kortnummer', 'Trans dato', 'Sted', 'Beskrivelse', 'Antall liter', 'Netto_linjebeløp', 'Linjebeløp_ink_MVA', 'Valuta'], ['900', 'Firma AS', 'EF66661', ...linje.slice(3, 7), 100.50000000000001, 1500, 1875, 'NOK']]));
+  assert.equal(arkiv.fyllinger[0].nokkel, nokkel); assert.equal(arkiv.fyllinger[0].reg, 'EF66661');
+  assert.throws(() => lesFyllinger(Buffer.from('hei')), /ikke en Excel-fil/); assert.throws(() => lesFyllinger(lagXlsx([['Navn'], ['x']])), /Kjenner ikke/);
+  assert.throws(() => lesFyllinger(lagXlsx([HODE, [...linje.slice(0, 4), 'i går', ...linje.slice(5)]])), /mangler dato/);
+});
+
+test('drivstoff: fordeles på bil og måned etter godkjenning, og kan angres', async () => {
+  const admin = (await login(ADMIN, PW)).cookie, bruker = await activeUser(admin, 'Driv', 'driv@eksempel.no', 'driv-sitt-passord'), base = '/regnskap/drivstoff', rens = r => ({ ...r, text: r.text.replace(/[\u00a0\u202f]/g, ' ') });
+  const hent = async (url, cookie = admin) => rens(await call('GET', url, { cookie })), send = async (url, form = {}, cookie = admin) => rens(await call('POST', url, { cookie, form })), last = (rader, cookie = admin) => call('POST', base + '/fil', { cookie, data: lagXlsx([HODE, ...rader]) });
+  const ny = async (reg, tidl) => { const id = (await send('/kostnader/ny', { reg })).to.split('/').pop(); await send('/kostnader/' + id, { leasing: '1000', km: '1000', forbruk: '1', dieselpris: '20' }); if (tidl) await send(`/kostnader/${id}/tidligere`, { reg: tidl }); return id; };
+  const a = await ny('EF 66661', 'EF 66660'), b = await ny('EF 66662'), K = '11112222333344440001', K2 = '11112222333344440002';
+  const rad = async (id, mm) => { const t = (await hent(`/regnskap/${id}?aar=2032`)).text, i = t.indexOf(`name="diesel-${mm}"`); return { felt: /value="([^"]*)"/.exec(t.slice(i))[1], tekst: t.slice(i, t.indexOf('</tr>', i)).replace(/<[^>]*>/g, '|') }; };
+  assert.match((await rad(a, '02')).tekst, /Beregnet\|+2 000 kr|Beregnet/); assert.equal((await rad(a, '02')).felt, '2000');
+  await send('/regnskap/' + a, { aar: '2032', 'diesel-03': '700' });
+  const f = (nr, reg, kort, m, netto, valuta = 'NOK') => [nr, '', reg, kort, dagNr(2032, m, 5), 'Sted', 'Diesel, Liter', 10, netto, netto * 1.25, valuta];
+  const filer = [f('1', 'EF 66660', K, 2, 400), f('1', '', K, 2, 100), f('1', 'EF 66661', K, 3, 300), f('2', 'EF66662', K2, 2, 1000, 'SEK'), f('1', 'EF 99998', '5555666677778888', 2, 50), f('1', '', '9999888877776666', 2, 60)];
+  let r = await last(filer); assert.deepEqual(JSON.parse(r.text), { ok: true, nye: 6, kjente: 0, andre: 0 }); assert.equal(JSON.parse((await last(filer)).text).nye, 0);
+  assert.equal((await call('POST', base + '/fil', { cookie: admin, data: Buffer.from('x') })).status, 400);
+  for (const [m, u] of [['GET', base], ['POST', base + '/godkjenn'], ['POST', base + '/fjern']]) assert.equal((await call(m, u, { cookie: bruker, ...(m === 'POST' ? { form: {} } : {}) })).status, 403); assert.equal((await last(filer, bruker)).status, 403);
+  let s = (await hent(base)).text; assert.match(s, /EF 66661 <span class="muted">\(også EF66660\)<\/span><\/td><td>3<\/td><td>800 kr/); assert.match(s, /1 000,00 SEK/); assert.match(s, /Legg til de 700 kr som står der/); assert.match(s, /EF99998<br><span class="off">Ikke i Bilkostnader/); assert.match(s, /Kort 9999888877776666/);
+  assert.equal((await rad(a, '02')).felt, '2000', 'ingenting endres før godkjenning');
+  const valg = { ['bil-' + a]: 'legg', ['bil-' + b]: 'legg', 'ny-EF99998': 'nei', 'ny-9999888877776666': b, 'nok-2': '1 375' };
+  for (const [k, v] of [['bil-' + a, ''], ['nok-2', ''], ['nok-2', '9999999'], ['ny-EF99998', '']]) assert.equal((await send(base + '/godkjenn', { ...valg, [k]: v })).status, 400, k); assert.equal((await rad(a, '02')).felt, '2000');
+  r = await send(base + '/godkjenn', valg); assert.match(r.text, /5 fyllinger er lagt inn/); assert.match(r.text, /1 fylling ikke tatt med/);
+  // 1 000 SEK på en faktura på 1 250 SEK som kostet 1 375 kr, blir 1 100 kr. Fyllinger erstatter det beregnede, men legges til det du har skrevet.
+  let x = await rad(a, '02'); assert.equal(x.felt, ''); assert.match(x.tekst, /500 kr fra rapport/); x = await rad(a, '03'); assert.equal(x.felt, '700'); assert.match(x.tekst, /Endret.*300 kr fra rapport/); assert.match((await rad(b, '02')).tekst, /1 160 kr fra rapport/);
+  assert.match((await hent(`/regnskap/${a}?aar=2032`)).text, /3 fyllinger fra rapporter i 2032/); await send('/regnskap/' + a, { aar: '2032', 'inn-02': '5000', 'diesel-02': '', 'inn-03': '5000', 'diesel-03': '700' });
+  assert.match((await hent(`/regnskap/${a}?aar=2032`)).text, /Fortjeneste så langt i 2032: 6 500 kr/);
+  assert.match((await send(base + '/godkjenn', valg)).text, /Ingen fyllinger venter/); await last(filer); assert.doesNotMatch((await hent(base)).text, /Venter på godkjenning/);
+  // Angre, og bytt ut det som står. Ny angring henter det gamle tilbake.
+  const angre = async () => send(base + '/angre', { id: (await hent(base)).text.match(/name="id" value="(\d+)"/)[1] });
+  await angre(); assert.equal((await rad(a, '02')).felt, '2000'); assert.equal((await rad(a, '03')).felt, '700');
+  await send(`/kostnader/${a}/maned`, { maned: '2032-02', km: '1000', diesel: '900', verksted: '0', bom: '0' });
+  // Kortet uten bilnummer er husket fra forrige godkjenning.
+  s = (await hent(base)).text; assert.doesNotMatch(s, /Kort 9999888877776666/); assert.match(s, /Bytt ut de 1 600 kr som står der/); assert.match(s, /name="nok-2"[^>]*value="1375"/);
+  await send(base + '/godkjenn', { ...valg, ['bil-' + a]: 'bytt' }); const side = async () => (await hent(`/regnskap/${a}?aar=2032`)).text; assert.match(await side(), /500 kr \(ført\)/); assert.equal((await rad(a, '03')).felt, '');
+  await angre(); assert.match(await side(), /900 kr \(ført\)/); assert.equal((await rad(a, '03')).felt, '700');
+  assert.match((await send(base + '/fjern')).text, /6 fyllinger er fjernet/); for (const id of [a, b]) await send(`/kostnader/${id}/slett`);
 });
 
 test('avregning: en fil som tar for lang tid, stopper ikke portalen', async () => {
