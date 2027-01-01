@@ -63,61 +63,63 @@ function limiter(max, now) {
 }
 
 const CSS = `
-*{box-sizing:border-box}body{margin:0;min-height:100vh;font:16px/1.5 system-ui,"Segoe UI",sans-serif;color:#191919;background:#f4f6f9}
-h1{font-size:24px;margin:0}h2{font-size:18px;margin:0 0 4px}p{margin:0}a{color:#1c5fb0}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;font:16px/1.5 system-ui,"Segoe UI",sans-serif;color:#16171b;background:#f1f2f4}
+h1{font-size:24px;margin:0}h2{font-size:18px;margin:0 0 4px}p{margin:0}a{color:#b8281e}
 :focus-visible{outline:3px solid #338ced;outline-offset:2px}
 .center{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:32px 16px}
-.card{width:100%;max-width:380px;background:#fff;border:1px solid #dfe3e8;border-radius:10px;padding:32px 28px}
+.card{width:100%;max-width:380px;background:#fff;border:1px solid #e3e4e7;border-radius:10px;padding:32px 28px}
 .muted{color:#5a6470}label{display:block;font-size:14px;margin:14px 0 4px}
-input,select{font:inherit;width:100%;height:44px;padding:0 12px;border:1px solid #8a939e;border-radius:6px;background:#fff;color:#191919}
-button{font:inherit;cursor:pointer;border:1px solid #8a939e;background:#fff;color:#191919;border-radius:6px;padding:5px 12px;font-size:14px}
-a.go{display:block;margin-top:14px;padding:11px 16px;border-radius:6px;background:#2370cd;color:#fff;font-weight:600;text-align:center;text-decoration:none}a.go:hover{background:#1c5fb0}
-button.go{width:100%;height:46px;margin-top:20px;border:0;background:#2370cd;color:#fff;font-weight:600;font-size:16px}
+input,select{font:inherit;width:100%;height:44px;padding:0 12px;border:1px solid #8a939e;border-radius:6px;background:#fff;color:#16171b}
+button{font:inherit;cursor:pointer;border:1px solid #8a939e;background:#fff;color:#16171b;border-radius:6px;padding:5px 12px;font-size:14px}
+a.go{display:block;margin-top:14px;padding:11px 16px;border-radius:6px;background:#cf2e24;color:#fff;font-weight:600;text-align:center;text-decoration:none}a.go:hover{background:#b8281e}
+button.go{width:100%;height:46px;margin-top:20px;border:0;background:#cf2e24;color:#fff;font-weight:600;font-size:16px}
 .hint{font-size:14px;margin-top:18px}.err,.ok{font-size:14px;margin-top:14px;padding:10px 12px;border-radius:6px}
 .err{background:#fdecea;color:#8c1d18}.ok{background:#e6f4ea;color:#17512b}
-.top{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;background:#fff;border-bottom:1px solid #dfe3e8;padding:10px 20px}
-.top strong{margin-right:auto}.top form{margin:0}
+.top{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;background:#fff;border-top:6px solid #16171b;border-bottom:3px solid #e5372c;padding:10px 20px}.top a:not(.home){color:#16171b;text-decoration:none;font-weight:600;font-size:15px}.top a:not(.home):hover{color:#b8281e;text-decoration:underline}
+.top .home{margin-right:auto;display:block}.top form{margin:0}.logo{display:block}.center .logo{margin:0 auto 20px}.center .logo+h1{font-size:20px;text-align:center}
 .page{max-width:960px;margin:0 auto;padding:28px 20px;display:grid;gap:20px}.page .card{max-width:none;padding:22px}
 .row{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:0 14px;align-items:end}
-.wrap{overflow-x:auto;background:#fff;border:1px solid #dfe3e8;border-radius:10px}table{width:100%;border-collapse:collapse;min-width:720px}
-th,td{text-align:left;padding:11px 14px;border-bottom:1px solid #eceff2;font-size:15px}th{font-size:13px;color:#5a6470}tr:last-child td{border:0}
+.wrap{overflow-x:auto;background:#fff;border:1px solid #e3e4e7;border-radius:10px}table{width:100%;border-collapse:collapse;min-width:720px}
+th,td{text-align:left;padding:11px 14px;border-bottom:1px solid #ecedef;font-size:15px}th{font-size:13px;color:#5a6470}tr:last-child td{border:0}
 .smal{min-width:0}.smal table{min-width:460px}.smal th,.smal td{padding:9px 8px}.smal td input{min-width:100px}.smal small{font-size:12px;color:#5a6470}
 td form{display:inline-block;margin:2px 4px 2px 0}.off{color:#b3261e;font-weight:600}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px}
 .tile{display:block;min-height:190px;color:inherit;text-decoration:none}.tile svg{width:44px;height:44px;display:block;margin-bottom:10px}
-a.tile:hover{border-color:#2370cd}
-.tabs{display:flex;gap:8px}.tabs a{padding:8px 18px;border:1px solid #8a939e;border-radius:6px;background:#fff;color:#191919;text-decoration:none}.tabs a[aria-current]{background:#2370cd;border-color:#2370cd;color:#fff;font-weight:600}
+a.tile:hover{border-color:#cf2e24}
+.tabs{display:flex;gap:8px}.tabs a{padding:8px 18px;border:1px solid #8a939e;border-radius:6px;background:#fff;color:#16171b;text-decoration:none}.tabs a[aria-current]{background:#cf2e24;border-color:#cf2e24;color:#fff;font-weight:600}
 .check{display:flex;gap:8px;align-items:center}.check input{width:20px;height:20px}ul{margin:8px 0 0;padding-left:20px;font-size:14px}
-details{margin:14px 0 6px;padding:12px 14px;border:1px solid #dfe3e8;border-radius:8px}summary{cursor:pointer;font-weight:600}#bommer ul,#bommer ol{list-style:none;padding:0;margin:6px 0 0}
+details{margin:14px 0 6px;padding:12px 14px;border:1px solid #e3e4e7;border-radius:8px}summary{cursor:pointer;font-weight:600}#bommer ul,#bommer ol{list-style:none;padding:0;margin:6px 0 0}
 #bomtreff button{display:flex;justify-content:space-between;gap:12px;width:100%;text-align:left;margin-top:4px;padding:8px 12px}#bomtreff small{display:block}#bomtreff span+span{white-space:nowrap}
-#bomvalgt li{padding:12px 0;border-bottom:1px solid #eceff2;font-size:15px}.bomnavn{display:flex;justify-content:space-between;gap:12px;align-items:start;font-weight:600}#bomvalgt strong{display:block;margin-top:8px}#bomvalgt p{font-size:14px}
+#bomvalgt li{padding:12px 0;border-bottom:1px solid #ecedef;font-size:15px}.bomnavn{display:flex;justify-content:space-between;gap:12px;align-items:start;font-weight:600}#bomvalgt strong{display:block;margin-top:8px}#bomvalgt p{font-size:14px}
 .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:20px;align-items:start}
-dl{display:grid;grid-template-columns:1fr auto;margin:8px 0 0}dt,dd{margin:0;padding:8px 0;border-bottom:1px solid #eceff2}dd{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+dl{display:grid;grid-template-columns:1fr auto;margin:8px 0 0}dt,dd{margin:0;padding:8px 0;border-bottom:1px solid #ecedef}dd{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .big{font-weight:600;font-size:20px;padding:14px 0}
-.files{list-style:none;padding:0;font-size:15px}.files li{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;padding:8px 0;border-top:1px solid #eceff2}.files a{margin-right:auto;overflow-wrap:anywhere}.drop{margin-top:12px}
-.card.over{outline:3px dashed #2370cd}.open{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-top:12px}.open a.go{margin:0}.group{display:grid;gap:12px}.group h2{margin:0}
+.files{list-style:none;padding:0;font-size:15px}.files li{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;padding:8px 0;border-top:1px solid #ecedef}.files a{margin-right:auto;overflow-wrap:anywhere}.drop{margin-top:12px}
+.card.over{outline:3px dashed #cf2e24}.open{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-top:12px}.open a.go{margin:0}.group{display:grid;gap:12px}.group h2{margin:0}
 code{font:600 18px/1.4 ui-monospace,Consolas,monospace;user-select:all}`;
 
 const html = (title, body) => `<!DOCTYPE html>
 <html lang="nb"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)} – AK Transport</title><link rel="stylesheet" href="/stil.css"></head><body>${body}</body></html>`;
+// Logoen fra aktransport.no, tegnet som vektor.
+const logo = (h, style = '') => `<svg class="logo" viewBox="146 200 656 416" height="${h}" role="img" aria-label="AK Transport"${style}><path fill="#e5372c" d="M318 206h70l25 140h-67l-6-52-57 120h143l19 104h-77l-7-58h-99l-28 58h-81zM538 206h73l-23 140h-74zM502 414h74l-19 104h-73zM700 206h95L665 347l72 171h-84l-38-101 57-36-69-59z"/><text x="146" y="612" textLength="604" font-family="Roboto,Arial,Helvetica,sans-serif" font-size="78" font-weight="700" font-style="italic" fill="#16171b">TRANSPORT</text></svg>`;
 const note = (cls, text) => text ? `<p class="${cls}" role="${cls === 'err' ? 'alert' : 'status'}">${esc(text)}</p>` : '';
-const topBar = u => `<nav class="top"><strong>AK Transport</strong>${u.must_change ? '' : '<a href="/">Startside</a>'}${
+const topBar = u => `<nav class="top">${u.must_change ? `<span class="home">${logo(38)}</span>` : `<a class="home" href="/">${logo(38)}</a>`}${u.must_change ? '' : '<a href="/">Startside</a>'}${
   u.role === 'admin' && !u.must_change ? '<a href="/brukere">Brukere</a>' : ''}<a href="/konto">Min konto</a><form method="post" action="/logg-ut"><button>Logg ut</button></form></nav>`;
 
 const loginPage = (email = '', error = '') => html('Logg inn', `<main class="center"><form class="card" method="post" action="/logg-inn">
-<h1>AK Transport</h1><p class="muted">Logg inn på portalen</p>${note('err', error)}
+${logo(84)}<h1>Logg inn på portalen</h1>${note('err', error)}
 <label for="epost">E-post</label><input id="epost" name="epost" type="email" autocomplete="username" required maxlength="200" value="${esc(email)}"${email ? '' : ' autofocus'}>
 <label for="passord">Passord</label><input id="passord" name="passord" type="password" autocomplete="current-password" required maxlength="${MAX_PASSWORD}"${email ? ' autofocus' : ''}>
 <button class="go">Logg inn</button><p class="hint muted">Glemt passord? Kontakt administrator.</p></form></main>`);
 
 const homePage = u => { const admin = u.role === 'admin'; return html('Startside', `${topBar(u)}<main class="page"><h1>Hva vil du gjøre?</h1><div class="tiles">
-<a class="card tile" href="${admin ? '/ddd/mapper' : '/ddd'}"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M2 38h40" stroke="#8a939e" stroke-width="2"/><path d="M4 30h6v8H4zM30 24h4v14h-4z" fill="#8a939e"/><path d="M12 8h8v30h-8zM22 8h6v30h-6zM36 14h5v24h-5z" fill="#2370cd"/></svg><h2>DDD-filer</h2><p class="muted">${admin ? 'Mapper for førere og biler. Sjekk kjøre- og hviletid.' : 'Sjekk kjøre- og hviletid fra førerkort og fartsskriver.'}</p></a>
-<a class="card tile" href="/prising"><svg viewBox="0 0 44 44" aria-hidden="true"><rect x="7" y="3" width="30" height="38" rx="4" fill="none" stroke="#2370cd" stroke-width="3"/><path d="M13 10h18v7H13z" fill="#2370cd"/><path d="M13 23h4v4h-4zM20 23h4v4h-4zM27 23h4v4h-4zM13 31h4v4h-4zM20 31h4v4h-4zM27 31h4v4h-4z" fill="#8a939e"/></svg><h2>Prising</h2><p class="muted">Regn ut pris for lastebil eller varebil.</p></a>
-<a class="card tile" href="/hms"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M22 3l16 6v12c0 10-7 17-16 20C13 38 6 31 6 21V9z" fill="none" stroke="#8a939e" stroke-width="3" stroke-linejoin="round"/><path d="M19 12h6v7h7v6h-7v7h-6v-7h-7v-6h7z" fill="#2370cd"/></svg><h2>HMS</h2><p class="muted">HMS-plan, risikoanalyser og skjemaer.</p></a>
-${admin ? `<a class="card tile" href="/timelister"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#8a939e" stroke-width="3" stroke-linejoin="round"/><circle cx="22" cy="25" r="8" fill="#2370cd"/><path d="M22 20v5l4 2" fill="none" stroke="#fff" stroke-width="2"/></svg><h2>Timelister</h2><p class="muted">Mapper med timelister. Bare administrator ser dem.</p></a>
-<a class="card tile" href="/kostnader"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M2 11h24v20H2zM26 18h9l7 7v6H26z" fill="none" stroke="#8a939e" stroke-width="3" stroke-linejoin="round"/><circle cx="11" cy="33" r="5" fill="#2370cd"/><circle cx="33" cy="33" r="5" fill="#2370cd"/></svg><h2>Bilkostnader</h2><p class="muted">Se hva hver lastebil koster per måned og per km.</p></a>
-<a class="card tile" href="/regnskap"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#8a939e" stroke-width="3" stroke-linejoin="round"/><path d="M12 24h5v8h-5zM20 20h5v12h-5zM28 26h5v6h-5z" fill="#2370cd"/></svg><h2>Bilregnskap</h2><p class="muted">En mappe per lastebil. Skriv innkjørt og drivstoff, og se fortjenesten.</p></a>` : ''}
+<a class="card tile" href="${admin ? '/ddd/mapper' : '/ddd'}"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M2 38h40" stroke="#8a939e" stroke-width="2"/><path d="M4 30h6v8H4zM30 24h4v14h-4z" fill="#8a939e"/><path d="M12 8h8v30h-8zM22 8h6v30h-6zM36 14h5v24h-5z" fill="#e5372c"/></svg><h2>DDD-filer</h2><p class="muted">${admin ? 'Mapper for førere og biler. Sjekk kjøre- og hviletid.' : 'Sjekk kjøre- og hviletid fra førerkort og fartsskriver.'}</p></a>
+<a class="card tile" href="/prising"><svg viewBox="0 0 44 44" aria-hidden="true"><rect x="7" y="3" width="30" height="38" rx="4" fill="none" stroke="#e5372c" stroke-width="3"/><path d="M13 10h18v7H13z" fill="#e5372c"/><path d="M13 23h4v4h-4zM20 23h4v4h-4zM27 23h4v4h-4zM13 31h4v4h-4zM20 31h4v4h-4zM27 31h4v4h-4z" fill="#8a939e"/></svg><h2>Prising</h2><p class="muted">Regn ut pris for lastebil eller varebil.</p></a>
+<a class="card tile" href="/hms"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M22 3l16 6v12c0 10-7 17-16 20C13 38 6 31 6 21V9z" fill="none" stroke="#8a939e" stroke-width="3" stroke-linejoin="round"/><path d="M19 12h6v7h7v6h-7v7h-6v-7h-7v-6h7z" fill="#e5372c"/></svg><h2>HMS</h2><p class="muted">HMS-plan, risikoanalyser og skjemaer.</p></a>
+${admin ? `<a class="card tile" href="/timelister"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#8a939e" stroke-width="3" stroke-linejoin="round"/><circle cx="22" cy="25" r="8" fill="#e5372c"/><path d="M22 20v5l4 2" fill="none" stroke="#fff" stroke-width="2"/></svg><h2>Timelister</h2><p class="muted">Mapper med timelister. Bare administrator ser dem.</p></a>
+<a class="card tile" href="/kostnader"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M2 11h24v20H2zM26 18h9l7 7v6H26z" fill="none" stroke="#8a939e" stroke-width="3" stroke-linejoin="round"/><circle cx="11" cy="33" r="5" fill="#e5372c"/><circle cx="33" cy="33" r="5" fill="#e5372c"/></svg><h2>Bilkostnader</h2><p class="muted">Se hva hver lastebil koster per måned og per km.</p></a>
+<a class="card tile" href="/regnskap"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#8a939e" stroke-width="3" stroke-linejoin="round"/><path d="M12 24h5v8h-5zM20 20h5v12h-5zM28 26h5v6h-5z" fill="#e5372c"/></svg><h2>Bilregnskap</h2><p class="muted">En mappe per lastebil. Skriv innkjørt og drivstoff, og se fortjenesten.</p></a>` : ''}
 </div></main>`); };
 
 const RATES = {
@@ -354,10 +356,10 @@ ${sum.perMonth ? `<p class="hint">${kr(sum.perMonth)} per måned med sosiale utg
 
 function ledgerListPage(me, trucks, aar, common, year, error = '', waiting = 0, first = aar, office = null, yearly = null) {
   const total = summary(trucks, aar, common, year, office, yearly);
-  const all = `<a class="card tile" href="/regnskap/samlet?aar=${aar}"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#2370cd" stroke-width="3" stroke-linejoin="round"/></svg><h2>Lønn og samlet resultat</h2>${total.antall ? `<p>${total.rest < 0 ? 'Underskudd' : 'Fortjeneste'}: ${colored(total.rest)}</p><p class="muted">Alle bilene, lønn, regnskap og revisjon i ${aar}</p>` : `<p class="muted">Ingen innkjørte beløp i ${aar}</p>`}</a>`;
+  const all = `<a class="card tile" href="/regnskap/samlet?aar=${aar}"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#e5372c" stroke-width="3" stroke-linejoin="round"/></svg><h2>Lønn og samlet resultat</h2>${total.antall ? `<p>${total.rest < 0 ? 'Underskudd' : 'Fortjeneste'}: ${colored(total.rest)}</p><p class="muted">Alle bilene, lønn, regnskap og revisjon i ${aar}</p>` : `<p class="muted">Ingen innkjørte beløp i ${aar}</p>`}</a>`;
   const tiles = trucks.map(t => {
     const s = kost.fortjeneste(ledgerRows(t, aar, common, year));
-    return `<a class="card tile" href="/regnskap/${t.id}?aar=${aar}"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#2370cd" stroke-width="3" stroke-linejoin="round"/></svg><h2>${esc(t.reg)}</h2>${s.antall ? `<p>${s.rest < 0 ? 'Underskudd' : 'Fortjeneste'}: ${colored(s.rest)}</p><p class="muted">${s.antall === 1 ? '1 måned' : `${s.antall} måneder`} ført i ${aar}</p>` : `<p class="muted">Ingen innkjørte beløp i ${aar}</p>`}</a>`;
+    return `<a class="card tile" href="/regnskap/${t.id}?aar=${aar}"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#e5372c" stroke-width="3" stroke-linejoin="round"/></svg><h2>${esc(t.reg)}</h2>${s.antall ? `<p>${s.rest < 0 ? 'Underskudd' : 'Fortjeneste'}: ${colored(s.rest)}</p><p class="muted">${s.antall === 1 ? '1 måned' : `${s.antall} måneder`} ført i ${aar}</p>` : `<p class="muted">Ingen innkjørte beløp i ${aar}</p>`}</a>`;
   }).join('');
   return html('Bilregnskap', `${topBar(me)}<main class="page"><h1>Bilregnskap</h1><p class="muted">Åpne mappen til en lastebil for å skrive inn innkjørt og drivstoff. Bare administrator ser dem.</p>${note('err', error)}${yearNav('/regnskap', aar, first)}
 ${trucks.length ? `<div class="tiles">${tiles}${all}</div>` : '<p>Ingen lastebiler er lagt inn. <a href="/kostnader">Legg dem til i Bilkostnader.</a></p>'}
@@ -940,8 +942,8 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
   const priceJs = fs.readFileSync(path.join(__dirname, 'pris.js'), 'utf8');
   const program = fs.readFileSync(programFile, 'utf8');
   if (!program.includes('<body>')) throw new Error('Fant ikke <body> i programmet.');
-  const bar = u => `<nav class="no-print" style="display:flex;flex-wrap:wrap;gap:4px 18px;padding:8px 20px;font-size:14px;background:#fff;color:#191919;border-bottom:1px solid #dfe3e8"><strong style="margin-right:auto">AK Transport</strong><a style="color:#1c5fb0" href="/">Startside</a>${
-    u.role === 'admin' ? '<a style="color:#1c5fb0" href="/ddd/mapper">DDD-mapper</a><a style="color:#1c5fb0" href="/brukere">Brukere</a>' : ''}<a style="color:#1c5fb0" href="/konto">Min konto og logg ut</a></nav>`;
+  const bar = u => `<nav class="no-print" style="display:flex;flex-wrap:wrap;gap:4px 18px;padding:8px 20px;font-size:14px;background:#fff;color:#16171b;align-items:center;border-top:6px solid #16171b;border-bottom:3px solid #e5372c"><a style="margin-right:auto" href="/">${logo(34, ' style="display:block"')}</a><a style="color:#b8281e" href="/">Startside</a>${
+    u.role === 'admin' ? '<a style="color:#b8281e" href="/ddd/mapper">DDD-mapper</a><a style="color:#b8281e" href="/brukere">Brukere</a>' : ''}<a style="color:#b8281e" href="/konto">Min konto og logg ut</a></nav>`;
 
   const perEmail = limiter(MAX_PER_EMAIL, now), perIp = limiter(MAX_PER_IP, now);
   const dummy = await hashPassword(crypto.randomBytes(16).toString('hex'));
