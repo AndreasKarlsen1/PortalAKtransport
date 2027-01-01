@@ -309,13 +309,39 @@ const colored = n => `<strong${n < 0 ? ' class="off"' : ''}>${kr(n)}</strong>`;
 // first er det første året med noe i. Tomme år før det vises ikke.
 const yearNav = (base, aar, first) => `<nav class="tabs" aria-label="Velg år">${[aar - 1, aar, aar + 1].filter(y => y >= Math.min(first, aar) && y <= 2099).map(y => `<a href="${base}?aar=${y}"${y === aar ? ' aria-current="page"' : ''}>${y}</a>`).join('')}</nav>`;
 
-function ledgerListPage(me, trucks, aar, common, year, error = '', waiting = 0, first = aar) {
+// Alle bilene samlet, med lønn som ikke hører til en bestemt bil. Lønnen teller i måneder der minst én bil har innkjørt.
+function summary(trucks, aar, common, year, office) {
+  const biler = trucks.map(t => { const rows = ledgerRows(t, aar, common, year); return { t, rows, s: kost.fortjeneste(rows) }; });
+  const perMonth = office ? office.pay * (1 + office.social / 100) : 0;
+  const months = MONTHS.map((mm, i) => { const s = kost.fortjeneste(biler.map(b => b.rows[i])), pay = s.antall ? perMonth : 0; return { month: `${aar}-${mm}`, antall: s.antall, inn: s.inn, biler: s.ut, pay, ut: s.ut + pay, rest: s.rest - pay }; });
+  const sum = k => months.reduce((n, m) => n + m[k], 0);
+  return { biler, months, perMonth, antall: months.filter(m => m.antall).length, inn: sum('inn'), ut: sum('ut'), utBiler: sum('biler'), pay: sum('pay'), rest: sum('rest') };
+}
+
+function summaryPage(me, sum, aar, first, office, { error = '', saved = false, form = null } = {}) {
+  const value = k => esc(form ? form.get(k) ?? '' : office ? String(office[k]).replace('.', ',') : ''), count = n => n === 1 ? '1 måned' : `${n} måneder`;
+  const truckRows = sum.biler.map(({ t, s }) => `<tr><td><a href="/regnskap/${t.id}?aar=${aar}">${esc(t.reg)}</a></td>${s.antall ? `<td>${kr(s.inn)}</td><td>${kr(s.ut)}</td><td>${colored(s.rest)}</td>` : '<td>–</td>'.repeat(3)}</tr>`).join('');
+  const monthRows = sum.months.map(m => `<tr><td>${monthName(m.month).split(' ')[0]}</td>${m.antall ? `<td>${kr(m.inn)}</td><td>${kr(m.biler)}</td><td>${kr(m.pay)}</td><td>${kr(m.ut)}</td><td>${colored(m.rest)}</td>` : '<td>–</td>'.repeat(5)}</tr>`).join('');
+  return html('Lønn og samlet resultat', `${topBar(me)}<main class="page"><p><a href="/regnskap?aar=${aar}">Alle mappene</a></p><h1>Lønn og samlet resultat</h1>${note('err', error)}${note('ok', saved ? 'Lagret og regnet ut.' : '')}${yearNav('/regnskap/samlet', aar, first)}
+<section class="card smal"><h2>Alle mappene ${aar}</h2><div class="wrap"><table><thead><tr><th>Mappe</th><th>Inntekter</th><th>Utgifter</th><th>Resultat</th></tr></thead><tbody>${truckRows}
+<tr><td>Lønn og sosiale utgifter</td><td>–</td><td>${kr(sum.pay)}</td><td>${sum.pay ? colored(-sum.pay) : '–'}</td></tr>
+<tr><td><strong>Totalt</strong></td><td><strong>${kr(sum.inn)}</strong></td><td><strong>${kr(sum.ut)}</strong></td><td>${colored(sum.rest)}</td></tr></tbody></table></div>
+${sum.antall ? `<p class="${sum.rest < 0 ? 'err' : 'ok'}">${sum.rest < 0 ? 'Underskudd' : 'Fortjeneste'} så langt i ${aar}: ${kr(Math.abs(sum.rest))}. Summen tar bare med måneder der innkjørt er fylt ut.</p>` : `<p class="muted">Ingen innkjørte beløp i ${aar}.</p>`}</section>
+<section class="card"><h2>Lønn ${aar}</h2><p class="muted">Lønn som ikke hører til en bestemt bil. Den trekkes fra i hver måned der minst én bil har innkjørt.</p>
+<form method="post" action="/regnskap/samlet" autocomplete="off"><input type="hidden" name="aar" value="${aar}"><label for="pay">Lønn per måned, kr</label><input id="pay" name="pay" type="text" inputmode="decimal" maxlength="20" value="${value('pay')}"><label for="social">Sosiale utgifter, prosent av lønnen</label><input id="social" name="social" type="text" inputmode="decimal" maxlength="10" value="${value('social')}"><button class="go">Lagre og regn ut</button></form>
+${sum.perMonth ? `<p class="hint">${kr(sum.perMonth)} per måned med sosiale utgifter, ${kr(sum.pay)} for ${count(sum.antall)}. Gjelder ${aar} og årene etter, til du skriver noe annet der.</p>` : ''}</section>
+<section class="card smal"><h2>Måned for måned</h2><div class="wrap"><table><thead><tr><th>Måned</th><th>Inntekter</th><th>Utgifter på bilene</th><th>Lønn</th><th>Sum utgifter</th><th>Resultat</th></tr></thead><tbody>${monthRows}<tr><td><strong>Sum så langt</strong></td><td><strong>${kr(sum.inn)}</strong></td><td><strong>${kr(sum.utBiler)}</strong></td><td><strong>${kr(sum.pay)}</strong></td><td><strong>${kr(sum.ut)}</strong></td><td>${colored(sum.rest)}</td></tr></tbody></table></div></section></main>`);
+}
+
+function ledgerListPage(me, trucks, aar, common, year, error = '', waiting = 0, first = aar, office = null) {
+  const total = summary(trucks, aar, common, year, office);
+  const all = `<a class="card tile" href="/regnskap/samlet?aar=${aar}"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#2370cd" stroke-width="3" stroke-linejoin="round"/></svg><h2>Lønn og samlet resultat</h2>${total.antall ? `<p>${total.rest < 0 ? 'Underskudd' : 'Fortjeneste'}: ${colored(total.rest)}</p><p class="muted">Alle bilene og lønn i ${aar}</p>` : `<p class="muted">Ingen innkjørte beløp i ${aar}</p>`}</a>`;
   const tiles = trucks.map(t => {
     const s = kost.fortjeneste(ledgerRows(t, aar, common, year));
     return `<a class="card tile" href="/regnskap/${t.id}?aar=${aar}"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#2370cd" stroke-width="3" stroke-linejoin="round"/></svg><h2>${esc(t.reg)}</h2>${s.antall ? `<p>${s.rest < 0 ? 'Underskudd' : 'Fortjeneste'}: ${colored(s.rest)}</p><p class="muted">${s.antall === 1 ? '1 måned' : `${s.antall} måneder`} ført i ${aar}</p>` : `<p class="muted">Ingen innkjørte beløp i ${aar}</p>`}</a>`;
   }).join('');
   return html('Bilregnskap', `${topBar(me)}<main class="page"><h1>Bilregnskap</h1><p class="muted">Åpne mappen til en lastebil for å skrive inn innkjørt og drivstoff. Bare administrator ser dem.</p>${note('err', error)}${yearNav('/regnskap', aar, first)}
-${trucks.length ? `<div class="tiles">${tiles}</div>` : '<p>Ingen lastebiler er lagt inn. <a href="/kostnader">Legg dem til i Bilkostnader.</a></p>'}
+${trucks.length ? `<div class="tiles">${tiles}${all}</div>` : '<p>Ingen lastebiler er lagt inn. <a href="/kostnader">Legg dem til i Bilkostnader.</a></p>'}
 <section class="card"><h2>Avregninger</h2><p class="muted">Legg inn avregningen som PDF, så fordeles innkjørt på riktig bil og måned.${waiting ? ` <strong>${waiting} venter på godkjenning.</strong>` : ''}</p><p class="open"><a class="go" href="/regnskap/avregning">Åpne avregninger</a></p></section></main>`);
 }
 
@@ -390,6 +416,7 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     CREATE TABLE IF NOT EXISTS truck_months (truck_id INTEGER NOT NULL REFERENCES trucks(id) ON DELETE CASCADE, month TEXT NOT NULL, km REAL NOT NULL, diesel REAL NOT NULL, verksted REAL NOT NULL,
       bom REAL NOT NULL, fast REAL NOT NULL, sjafor REAL NOT NULL, PRIMARY KEY (truck_id, month));
     CREATE TABLE IF NOT EXISTS truck_income (truck_id INTEGER NOT NULL REFERENCES trucks(id) ON DELETE CASCADE, month TEXT NOT NULL, amount REAL NOT NULL, PRIMARY KEY (truck_id, month));
+    CREATE TABLE IF NOT EXISTS office_pay (year INTEGER PRIMARY KEY, pay REAL NOT NULL, social REAL NOT NULL);
     CREATE TABLE IF NOT EXISTS truck_diesel (truck_id INTEGER NOT NULL REFERENCES trucks(id) ON DELETE CASCADE, month TEXT NOT NULL, amount REAL NOT NULL, PRIMARY KEY (truck_id, month));
     CREATE TABLE IF NOT EXISTS settlements (id INTEGER PRIMARY KEY, nr TEXT NOT NULL UNIQUE, month TEXT NOT NULL, total REAL NOT NULL, name TEXT NOT NULL, approved INTEGER NOT NULL DEFAULT 0, data BLOB NOT NULL);
     CREATE TABLE IF NOT EXISTS settlement_lines (settlement_id INTEGER NOT NULL REFERENCES settlements(id) ON DELETE CASCADE, reg TEXT NOT NULL, amount REAL NOT NULL, PRIMARY KEY (settlement_id, reg));
@@ -650,8 +677,19 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     if (url === '/regnskap/avregning' || url.startsWith('/regnskap/avregning/')) return settlements(req, res, me, url, post);
     const common = savedRate('lastebilkost'), year = savedRate('lastebilaar'), query = new URLSearchParams(req.url.split('?')[1] || '');
     const pickYear = s => /^20\d\d$/.test(s || '') ? Number(s) : null, aar = pickYear(query.get('aar')) || Number(thisMonth().slice(0, 4)), first = Number([thisMonth(), get('SELECT MIN(month) AS m FROM truck_income').m || thisMonth()].sort()[0].slice(0, 4));
-    const list = (status, error) => send(res, status, ledgerListPage(me, all('SELECT * FROM trucks ORDER BY reg').map(withMonths), aar, common, year, error, get('SELECT COUNT(*) AS n FROM settlements WHERE approved = 0').n, first));
+    // Lønnen gjelder fra året den er ført og fremover, til et senere år har sin egen.
+    const officePay = y => get('SELECT pay, social FROM office_pay WHERE year <= ? ORDER BY year DESC LIMIT 1', y) || null;
+    const list = (status, error) => send(res, status, ledgerListPage(me, all('SELECT * FROM trucks ORDER BY reg').map(withMonths), aar, common, year, error, get('SELECT COUNT(*) AS n FROM settlements WHERE approved = 0').n, first, officePay(aar)));
     if (url === '/regnskap' && !post) return list(200);
+    if (url === '/regnskap/samlet') {
+      const show = (status, y, opts) => send(res, status, summaryPage(me, summary(all('SELECT * FROM trucks ORDER BY reg').map(withMonths), y, common, year, officePay(y)), y, first, officePay(y), opts));
+      if (!post) return show(200, aar, { saved: query.get('lagret') === '1' });
+      const f = await readForm(req), y = pickYear(f.get('aar')), pay = kost.lesTall(f.get('pay')), social = kost.lesTall(f.get('social'));
+      if (!y) return list(400, 'Velg et gyldig år.');
+      if (pay === null || social === null || social > 100) return show(400, y, { error: pay === null ? 'Lønnen må være et tall fra 0 og oppover.' : 'Sosiale utgifter må være et tall fra 0 til 100.', form: f });
+      run('INSERT INTO office_pay (year, pay, social) VALUES (?, ?, ?) ON CONFLICT (year) DO UPDATE SET pay = excluded.pay, social = excluded.social', y, pay, social);
+      return go(res, `/regnskap/samlet?aar=${y}&lagret=1`);
+    }
     const [, id] = url.match(/^\/regnskap\/(\d{1,15})$/) || [], raw = id && get('SELECT * FROM trucks WHERE id = ?', Number(id));
     if (!raw) return list(404, 'Fant ikke lastebilen.');
     const t = { ...withMonths(raw), first, settled: all('SELECT s.id, s.name, s.month, p.amount FROM settlement_posts p JOIN settlements s ON s.id = p.settlement_id WHERE p.truck_id = ? AND s.month LIKE ? ORDER BY s.month, s.nr', raw.id, `${aar}-%`) };

@@ -614,6 +614,28 @@ test('bilregnskap: tomme år før det første med innkjørt vises ikke', async (
   await send(`/kostnader/${id}/slett`); assert.ok(!(await år('/regnskap', 2012)).includes(2011));
 });
 
+test('bilregnskap: lønn og alle bilene i én sum', async () => {
+  const admin = (await login(ADMIN, PW)).cookie, send = (url, form = {}) => call('POST', url, { cookie: admin, form });
+  const vis = async (url, aar) => (await call('GET', `${url}?aar=${aar}`, { cookie: admin })).text.replace(/[\s\u00a0\u202f]|&nbsp;/g, '');
+  const ids = [];
+  for (const [reg, leasing] of [['EF 77778', '10000'], ['EF 77779', '15000']]) { const id = (await send('/kostnader/ny', { reg })).to.split('/').pop(); ids.push(id); await send('/kostnader/' + id, { leasing, km: '1000' }); }
+  await send('/regnskap/' + ids[0], { aar: '2013', 'inn-03': '50000', 'inn-04': '40000' });
+  await send('/regnskap/' + ids[1], { aar: '2013', 'inn-04': '30000' });
+  // Uten lønn: 120 000 inn og 35 000 ut. Med 10 000 i lønn og 20 % i to måneder går det 24 000 til.
+  assert.ok((await vis('/regnskap/samlet', 2013)).includes('<strong>85000kr</strong>'));
+  assert.equal((await send('/regnskap/samlet', { aar: '2013', pay: '10000', social: '20' })).to, '/regnskap/samlet?aar=2013&lagret=1');
+  const side = await vis('/regnskap/samlet', 2013);
+  for (const s of ['120000kr', '35000kr', '24000kr', '59000kr', '61000kr']) assert.ok(side.includes(`<strong>${s}</strong>`) || side.includes(`<td>${s}</td>`), s);
+  assert.ok((await vis('/regnskap', 2013)).includes('61000kr'));
+  // Lønnen gjelder årene etter, men ikke årene før. Et år uten innkjørt får ingen lønn trukket fra.
+  assert.ok((await vis('/regnskap/samlet', 2014)).includes('value="10000"')); assert.ok(!(await vis('/regnskap/samlet', 2014)).includes('24000kr'));
+  assert.ok(!(await vis('/regnskap/samlet', 2012)).includes('value="10000"'));
+  for (const feil of [{ pay: 'abc', social: '20' }, { pay: '1', social: '101' }]) assert.equal((await send('/regnskap/samlet', { aar: '2013', ...feil })).status, 400);
+  assert.ok((await vis('/regnskap/samlet', 2013)).includes('value="10000"'));
+  for (const id of ids) await send(`/kostnader/${id}/slett`);
+  await send('/regnskap/samlet', { aar: '2013', pay: '0', social: '0' });
+});
+
 test('avregning: beløp på et tidligere registreringsnummer legges på bilen slik den heter nå', async () => {
   const admin = (await login(ADMIN, PW)).cookie, bruker = await activeUser(admin, 'Skilt', 'skilt@eksempel.no', 'skilt-sitt-passord'), base = '/regnskap/avregning', ren = r => ({ ...r, text: r.text.replace(/[\u00a0\u202f]/g, ' ') });
   const send = async (url, form = {}, cookie = admin) => ren(await call('POST', url, { cookie, form })), hent = async url => ren(await call('GET', url, { cookie: admin }));
