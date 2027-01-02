@@ -660,7 +660,7 @@ test('bilregnskap: lønn og alle bilene i én sum', async () => {
   for (const feil of [{ pay: 'abc', social: '20' }, { pay: '1', social: '101' }]) assert.equal((await send('/regnskap/samlet', { aar: '2013', ...feil })).status, 400);
   assert.ok((await vis('/regnskap/samlet', 2013)).includes('value="10000"'));
   // Regnskapshonorar og revisjon trekkes fra én gang for hele året, og følger ikke med til andre år.
-  const aarlig = (aar, honorar, revisjon, innleid = '') => send('/regnskap/samlet/aarlig', { aar, honorar, revisjon, innleid });
+  const aarlig = (aar, honorar, revisjon, innleid = '', andre = '') => send('/regnskap/samlet/aarlig', { aar, honorar, revisjon, innleid, andre });
   assert.equal((await aarlig('2013', '1 500,50', '499,50')).to, '/regnskap/samlet?aar=2013&lagret=1');
   const med = await vis('/regnskap/samlet', 2013);
   for (const s of ['<td>Regnskapshonorar</td><td>–</td><td>1501kr</td>', '<td>Revisjon</td><td>–</td><td>500kr</td>', 'heleåret</td><td>–</td><td>–</td><td>–</td><td>2000kr</td>', '<strong>61000kr</strong></td><td><strong>59000kr</strong></td></tr></tbody>', 'value="1500,5"', 'value="499,5"']) assert.ok(med.includes(s), s);
@@ -674,6 +674,10 @@ test('bilregnskap: lønn og alle bilene i én sum', async () => {
   await aarlig('2013', '1000', '500', '2 500'); const inn = await vis('/regnskap/samlet', 2013);
   for (const s of ['<td>Innleidarbeidskraft</td><td>–</td><td>2500kr</td>', '<td>4000kr</td>', '<strong>57000kr</strong></td></tr></tbody>', 'value="2500"']) assert.ok(inn.includes(s), s);
   assert.match((await aarlig('2013', '1000', '500', 'x')).text, /Innleid arbeidskraft må være et tall/);
+  // Andre utgifter trekkes på samme måte.
+  await aarlig('2013', '1000', '500', '2500', '3 000'); const andreSide = await vis('/regnskap/samlet', 2013);
+  for (const s of ['<td>Andreutgifter</td><td>–</td><td>3000kr</td>', '<td>7000kr</td>', '<strong>54000kr</strong></td></tr></tbody>', 'value="3000"']) assert.ok(andreSide.includes(s), s);
+  assert.match((await aarlig('2013', '1000', '500', '', 'x')).text, /Andre utgifter må være et tall/);
   await aarlig('2013', '', ''); assert.ok((await vis('/regnskap/samlet', 2013)).includes('<strong>61000kr</strong></td></tr></tbody>'));
   for (const id of ids) await send(`/kostnader/${id}/slett`);
   await send('/regnskap/samlet', { aar: '2013', pay: '0', social: '0' });

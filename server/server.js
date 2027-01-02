@@ -324,14 +324,14 @@ const colored = n => `<strong${n < 0 ? ' class="off"' : ''}>${kr(n)}</strong>`;
 const yearNav = (base, aar, first) => `<nav class="tabs" aria-label="Velg år">${[aar - 1, aar, aar + 1].filter(y => y >= Math.min(first, aar) && y <= 2099).map(y => `<a href="${base}?aar=${y}"${y === aar ? ' aria-current="page"' : ''}>${y}</a>`).join('')}</nav>`;
 
 // Alle bilene samlet, med lønn og årlige utgifter som ikke hører til en bestemt bil. Lønnen teller i måneder der minst én bil har innkjørt.
-// yearly er regnskapshonorar, revisjon og innleid arbeidskraft for hele året. De trekkes fra én gang, når året har minst én måned med innkjørt.
+// yearly er regnskapshonorar, revisjon, innleid arbeidskraft og andre utgifter for hele året. De trekkes fra én gang, når året har minst én måned med innkjørt.
 function summary(trucks, aar, common, year, office, yearly = null) {
   const biler = trucks.map(t => { const rows = ledgerRows(t, aar, common, year); return { t, rows, s: kost.fortjeneste(rows) }; });
   const perMonth = office ? office.pay * (1 + office.social / 100) : 0;
   const months = MONTHS.map((mm, i) => { const s = kost.fortjeneste(biler.map(b => b.rows[i])), pay = s.antall ? perMonth : 0; return { month: `${aar}-${mm}`, antall: s.antall, inn: s.inn, biler: s.ut, pay, ut: s.ut + pay, rest: s.rest - pay }; });
   const sum = k => months.reduce((n, m) => n + m[k], 0);
-  const antall = months.filter(m => m.antall).length, honorar = antall && yearly ? yearly.honorar : 0, revisjon = antall && yearly ? yearly.revisjon : 0, innleid = antall && yearly ? yearly.innleid : 0, once = honorar + revisjon + innleid;
-  return { biler, months, perMonth, antall, inn: sum('inn'), ut: sum('ut') + once, utBiler: sum('biler'), pay: sum('pay'), honorar, revisjon, innleid, once, rest: sum('rest') - once };
+  const antall = months.filter(m => m.antall).length, honorar = antall && yearly ? yearly.honorar : 0, revisjon = antall && yearly ? yearly.revisjon : 0, innleid = antall && yearly ? yearly.innleid : 0, andre = antall && yearly ? yearly.andre : 0, once = honorar + revisjon + innleid + andre;
+  return { biler, months, perMonth, antall, inn: sum('inn'), ut: sum('ut') + once, utBiler: sum('biler'), pay: sum('pay'), honorar, revisjon, innleid, andre, once, rest: sum('rest') - once };
 }
 
 function summaryPage(me, sum, aar, first, office, yearly, { error = '', saved = false, form = null, yearForm = null } = {}) {
@@ -343,20 +343,20 @@ function summaryPage(me, sum, aar, first, office, yearly, { error = '', saved = 
   return html('Lønn og samlet resultat', `${topBar(me)}<main class="page"><p><a href="/regnskap?aar=${aar}">Alle mappene</a></p><h1>Lønn og samlet resultat</h1>${note('err', error)}${note('ok', saved ? 'Lagret og regnet ut.' : '')}${yearNav('/regnskap/samlet', aar, first)}
 <section class="card smal"><h2>Alle mappene ${aar}</h2><div class="wrap"><table><thead><tr><th>Mappe</th><th>Inntekter</th><th>Utgifter</th><th>Resultat</th></tr></thead><tbody>${truckRows}
 <tr><td>Lønn og sosiale utgifter</td><td>–</td><td>${kr(sum.pay)}</td><td>${sum.pay ? colored(-sum.pay) : '–'}</td></tr>
-${onceRow('Regnskapshonorar', sum.honorar)}${onceRow('Revisjon', sum.revisjon)}${onceRow('Innleid arbeidskraft', sum.innleid)}
+${onceRow('Regnskapshonorar', sum.honorar)}${onceRow('Revisjon', sum.revisjon)}${onceRow('Innleid arbeidskraft', sum.innleid)}${onceRow('Andre utgifter', sum.andre)}
 <tr><td><strong>Totalt</strong></td><td><strong>${kr(sum.inn)}</strong></td><td><strong>${kr(sum.ut)}</strong></td><td>${colored(sum.rest)}</td></tr></tbody></table></div>
 ${sum.antall ? `<p class="${sum.rest < 0 ? 'err' : 'ok'}">${sum.rest < 0 ? 'Underskudd' : 'Fortjeneste'} så langt i ${aar}: ${kr(Math.abs(sum.rest))}. Summen tar bare med måneder der innkjørt er fylt ut.</p>` : `<p class="muted">Ingen innkjørte beløp i ${aar}.</p>`}</section>
 <section class="card"><h2>Lønn ${aar}</h2><p class="muted">Lønn som ikke hører til en bestemt bil. Den trekkes fra i hver måned der minst én bil har innkjørt.</p>
 <form method="post" action="/regnskap/samlet" autocomplete="off"><input type="hidden" name="aar" value="${aar}"><label for="pay">Lønn per måned, kr</label><input id="pay" name="pay" type="text" inputmode="decimal" maxlength="20" value="${value('pay')}"><label for="social">Sosiale utgifter, prosent av lønnen</label><input id="social" name="social" type="text" inputmode="decimal" maxlength="10" value="${value('social')}"><button class="go">Lagre og regn ut</button></form>
 ${sum.perMonth ? `<p class="hint">${kr(sum.perMonth)} per måned med sosiale utgifter, ${kr(sum.pay)} for ${count(sum.antall)}. Gjelder ${aar} og årene etter, til du skriver noe annet der.</p>` : ''}</section>
-<section class="card"><h2>Regnskap, revisjon og innleid ${aar}</h2><p class="muted">Skriv beløpet for hele året, uten mva. Det trekkes fra én gang og gjelder bare ${aar}. Innleid sjåfør som alt ligger på en bil, skal ikke føres her også.</p>
-<form method="post" action="/regnskap/samlet/aarlig" autocomplete="off"><input type="hidden" name="aar" value="${aar}"><label for="honorar">Regnskapshonorar for året, kr</label><input id="honorar" name="honorar" type="text" inputmode="decimal" maxlength="20" value="${yearValue('honorar')}"><label for="revisjon">Revisjon for året, kr</label><input id="revisjon" name="revisjon" type="text" inputmode="decimal" maxlength="20" value="${yearValue('revisjon')}"><label for="innleid">Innleid arbeidskraft for året, kr</label><input id="innleid" name="innleid" type="text" inputmode="decimal" maxlength="20" value="${yearValue('innleid')}"><button class="go">Lagre og regn ut</button></form></section>
-<section class="card smal"><h2>Måned for måned</h2><div class="wrap"><table><thead><tr><th>Måned</th><th>Inntekter</th><th>Utgifter på bilene</th><th>Lønn</th><th>Sum utgifter</th><th>Resultat</th></tr></thead><tbody>${monthRows}${sum.once ? `<tr><td>Regnskap, revisjon og innleid, hele året</td>${'<td>–</td>'.repeat(3)}<td>${kr(sum.once)}</td><td>${colored(-sum.once)}</td></tr>` : ''}<tr><td><strong>Sum så langt</strong></td><td><strong>${kr(sum.inn)}</strong></td><td><strong>${kr(sum.utBiler)}</strong></td><td><strong>${kr(sum.pay)}</strong></td><td><strong>${kr(sum.ut)}</strong></td><td>${colored(sum.rest)}</td></tr></tbody></table></div></section></main>`);
+<section class="card"><h2>Utgifter for hele året ${aar}</h2><p class="muted">Skriv beløpet for hele året, uten mva. Det trekkes fra én gang og gjelder bare ${aar}. Innleid sjåfør som alt ligger på en bil, skal ikke føres her også. Andre utgifter er det som ikke er ført på en bil eller en annen linje.</p>
+<form method="post" action="/regnskap/samlet/aarlig" autocomplete="off"><input type="hidden" name="aar" value="${aar}"><label for="honorar">Regnskapshonorar for året, kr</label><input id="honorar" name="honorar" type="text" inputmode="decimal" maxlength="20" value="${yearValue('honorar')}"><label for="revisjon">Revisjon for året, kr</label><input id="revisjon" name="revisjon" type="text" inputmode="decimal" maxlength="20" value="${yearValue('revisjon')}"><label for="innleid">Innleid arbeidskraft for året, kr</label><input id="innleid" name="innleid" type="text" inputmode="decimal" maxlength="20" value="${yearValue('innleid')}"><label for="andre">Andre utgifter for året, kr</label><input id="andre" name="andre" type="text" inputmode="decimal" maxlength="20" value="${yearValue('andre')}"><button class="go">Lagre og regn ut</button></form></section>
+<section class="card smal"><h2>Måned for måned</h2><div class="wrap"><table><thead><tr><th>Måned</th><th>Inntekter</th><th>Utgifter på bilene</th><th>Lønn</th><th>Sum utgifter</th><th>Resultat</th></tr></thead><tbody>${monthRows}${sum.once ? `<tr><td>Utgifter for hele året</td>${'<td>–</td>'.repeat(3)}<td>${kr(sum.once)}</td><td>${colored(-sum.once)}</td></tr>` : ''}<tr><td><strong>Sum så langt</strong></td><td><strong>${kr(sum.inn)}</strong></td><td><strong>${kr(sum.utBiler)}</strong></td><td><strong>${kr(sum.pay)}</strong></td><td><strong>${kr(sum.ut)}</strong></td><td>${colored(sum.rest)}</td></tr></tbody></table></div></section></main>`);
 }
 
 function ledgerListPage(me, trucks, aar, common, year, error = '', waiting = 0, first = aar, office = null, yearly = null) {
   const total = summary(trucks, aar, common, year, office, yearly);
-  const all = `<a class="card tile" href="/regnskap/samlet?aar=${aar}"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#e5372c" stroke-width="3" stroke-linejoin="round"/></svg><h2>Lønn og samlet resultat</h2>${total.antall ? `<p>${total.rest < 0 ? 'Underskudd' : 'Fortjeneste'}: ${colored(total.rest)}</p><p class="muted">Alle bilene, lønn, regnskap, revisjon og innleid i ${aar}</p>` : `<p class="muted">Ingen innkjørte beløp i ${aar}</p>`}</a>`;
+  const all = `<a class="card tile" href="/regnskap/samlet?aar=${aar}"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#e5372c" stroke-width="3" stroke-linejoin="round"/></svg><h2>Lønn og samlet resultat</h2>${total.antall ? `<p>${total.rest < 0 ? 'Underskudd' : 'Fortjeneste'}: ${colored(total.rest)}</p><p class="muted">Alle bilene, lønn og andre utgifter i ${aar}</p>` : `<p class="muted">Ingen innkjørte beløp i ${aar}</p>`}</a>`;
   const tiles = trucks.map(t => {
     const s = kost.fortjeneste(ledgerRows(t, aar, common, year));
     return `<a class="card tile" href="/regnskap/${t.id}?aar=${aar}"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 9h14l4 5h20v23H3z" fill="none" stroke="#e5372c" stroke-width="3" stroke-linejoin="round"/></svg><h2>${esc(t.reg)}</h2>${s.antall ? `<p>${s.rest < 0 ? 'Underskudd' : 'Fortjeneste'}: ${colored(s.rest)}</p><p class="muted">${s.antall === 1 ? '1 måned' : `${s.antall} måneder`} ført i ${aar}</p>` : `<p class="muted">Ingen innkjørte beløp i ${aar}</p>`}</a>`;
@@ -461,7 +461,7 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, res
     CREATE TABLE IF NOT EXISTS truck_months (truck_id INTEGER NOT NULL REFERENCES trucks(id) ON DELETE CASCADE, month TEXT NOT NULL, km REAL NOT NULL, diesel REAL NOT NULL, verksted REAL NOT NULL,
       bom REAL NOT NULL, fast REAL NOT NULL, sjafor REAL NOT NULL, PRIMARY KEY (truck_id, month));
     CREATE TABLE IF NOT EXISTS truck_income (truck_id INTEGER NOT NULL REFERENCES trucks(id) ON DELETE CASCADE, month TEXT NOT NULL, amount REAL NOT NULL, PRIMARY KEY (truck_id, month));
-    CREATE TABLE IF NOT EXISTS office_yearly (year INTEGER PRIMARY KEY, honorar REAL NOT NULL, revisjon REAL NOT NULL, innleid REAL NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS office_yearly (year INTEGER PRIMARY KEY, honorar REAL NOT NULL, revisjon REAL NOT NULL, innleid REAL NOT NULL DEFAULT 0, andre REAL NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS office_pay (year INTEGER PRIMARY KEY, pay REAL NOT NULL, social REAL NOT NULL);
     CREATE TABLE IF NOT EXISTS truck_diesel (truck_id INTEGER NOT NULL REFERENCES trucks(id) ON DELETE CASCADE, month TEXT NOT NULL, amount REAL NOT NULL, PRIMARY KEY (truck_id, month));
     CREATE TABLE IF NOT EXISTS fuel_batches (id INTEGER PRIMARY KEY, created INTEGER NOT NULL, replaced TEXT NOT NULL DEFAULT '[]');
@@ -482,6 +482,7 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, res
   if (!all('PRAGMA table_info(trucks)').some(c => c.name === 'former')) db.exec("ALTER TABLE trucks ADD COLUMN former TEXT NOT NULL DEFAULT ''");
   if (!all('PRAGMA table_info(fuel_posts)').some(c => c.name === 'kind')) db.exec("ALTER TABLE fuel_posts ADD COLUMN kind TEXT NOT NULL DEFAULT 'drivstoff'");
   if (!all('PRAGMA table_info(office_yearly)').some(c => c.name === 'innleid')) db.exec('ALTER TABLE office_yearly ADD COLUMN innleid REAL NOT NULL DEFAULT 0');
+  if (!all('PRAGMA table_info(office_yearly)').some(c => c.name === 'andre')) db.exec('ALTER TABLE office_yearly ADD COLUMN andre REAL NOT NULL DEFAULT 0');
   if (!all('PRAGMA table_info(settlement_posts)').some(c => c.name === 'added')) db.exec('ALTER TABLE settlement_posts ADD COLUMN added REAL NOT NULL DEFAULT 0');
 
   // Førstegangssiden finnes bare så lenge databasen er tom, og krever koden fra loggen.
@@ -861,7 +862,7 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, res
     const common = savedRate('lastebilkost'), year = savedRate('lastebilaar'), query = new URLSearchParams(req.url.split('?')[1] || '');
     const pickYear = s => /^20\d\d$/.test(s || '') ? Number(s) : null, aar = pickYear(query.get('aar')) || Number(thisMonth().slice(0, 4)), first = Number([thisMonth(), get('SELECT MIN(month) AS m FROM truck_income').m || thisMonth()].sort()[0].slice(0, 4));
     // Lønnen gjelder fra året den er ført og fremover, til et senere år har sin egen.
-    const officePay = y => get('SELECT pay, social FROM office_pay WHERE year <= ? ORDER BY year DESC LIMIT 1', y) || null, officeYearly = y => get('SELECT honorar, revisjon, innleid FROM office_yearly WHERE year = ?', y) || null;
+    const officePay = y => get('SELECT pay, social FROM office_pay WHERE year <= ? ORDER BY year DESC LIMIT 1', y) || null, officeYearly = y => get('SELECT honorar, revisjon, innleid, andre FROM office_yearly WHERE year = ?', y) || null;
     const list = (status, error) => send(res, status, ledgerListPage(me, all('SELECT * FROM trucks ORDER BY reg').map(withMonths), aar, common, year, error, get('SELECT COUNT(*) AS n FROM settlements WHERE approved = 0').n, first, officePay(aar), officeYearly(aar)));
     if (url === '/regnskap' && !post) return list(200);
     if (url === '/regnskap/samlet' || (url === '/regnskap/samlet/aarlig' && post)) {
@@ -870,9 +871,9 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, res
       const f = await readForm(req), y = pickYear(f.get('aar')), pay = kost.lesTall(f.get('pay')), social = kost.lesTall(f.get('social'));
       if (!y) return list(400, 'Velg et gyldig år.');
       if (url === '/regnskap/samlet/aarlig') {
-        const honorar = kost.lesTall(f.get('honorar')), revisjon = kost.lesTall(f.get('revisjon')), innleid = kost.lesTall(f.get('innleid'));
-        if (honorar === null || revisjon === null || innleid === null) return show(400, y, { error: `${honorar === null ? 'Regnskapshonoraret' : revisjon === null ? 'Revisjonen' : 'Innleid arbeidskraft'} må være et tall fra 0 og oppover.`, yearForm: f });
-        run('INSERT INTO office_yearly (year, honorar, revisjon, innleid) VALUES (?, ?, ?, ?) ON CONFLICT (year) DO UPDATE SET honorar = excluded.honorar, revisjon = excluded.revisjon, innleid = excluded.innleid', y, honorar, revisjon, innleid);
+        const honorar = kost.lesTall(f.get('honorar')), revisjon = kost.lesTall(f.get('revisjon')), innleid = kost.lesTall(f.get('innleid')), andre = kost.lesTall(f.get('andre'));
+        if (honorar === null || revisjon === null || innleid === null || andre === null) return show(400, y, { error: `${honorar === null ? 'Regnskapshonoraret' : revisjon === null ? 'Revisjonen' : innleid === null ? 'Innleid arbeidskraft' : 'Andre utgifter'} må være et tall fra 0 og oppover.`, yearForm: f });
+        run('INSERT INTO office_yearly (year, honorar, revisjon, innleid, andre) VALUES (?, ?, ?, ?, ?) ON CONFLICT (year) DO UPDATE SET honorar = excluded.honorar, revisjon = excluded.revisjon, innleid = excluded.innleid, andre = excluded.andre', y, honorar, revisjon, innleid, andre);
         return go(res, `/regnskap/samlet?aar=${y}&lagret=1`);
       }
       if (pay === null || social === null || social > 100) return show(400, y, { error: pay === null ? 'Lønnen må være et tall fra 0 og oppover.' : 'Sosiale utgifter må være et tall fra 0 til 100.', form: f });
