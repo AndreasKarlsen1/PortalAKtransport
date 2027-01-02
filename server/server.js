@@ -1197,7 +1197,7 @@ if (require.main === module) {
     programFile: path.join(__dirname, 'program.html'),
     adminEmail: process.env.ADMIN_EPOST,
     routeKey: process.env.BOMPENGE_NOKKEL,
-    resend: { key: process.env.RESEND_NOKKEL, from: process.env.RESEND_FRA },
+    resend: { key: process.env.RESEND_NOKKEL, from: process.env.RESEND_AVSENDER },
     startRates: { dogn: process.env.PRIS_DOGN, km: process.env.PRIS_KM, farlig: process.env.PRIS_FARLIG,
       vmin: process.env.VAREBIL_MIN, vtimer: process.env.VAREBIL_TIMER, vtime: process.env.VAREBIL_TIME, vkm: process.env.VAREBIL_KM }
   }).then(server => {
