@@ -28,8 +28,10 @@ const bomdata = [
   bomobjekt(5, 'Kaien', 99, { Bomstasjonstype: 'Ferjeinnkrevingspunkt' }), bomobjekt(6, 'Uten pris'), bomobjekt(7, 'Null', 0), { id: 8 }
 ];
 const rutesvar = (km, tid, pris, navn) => [{ Name: 'E39', DistanseNice: km, TidNice: tid, Kostnad: pris * 2, Rabattert: pris, AvgiftsPunkter: [{ Navn: navn, Avgifter: [{ Feetype: 'bompenger', Pris: pris * 2, PrisRabbattert: pris }] }] }];
+let falskResend = null; // etterligner Resend i testen av prisskjemaet
 let falskPost = null; // etterligner Microsoft i testen av e-posthenting
 async function falskApi(url, o) {
+  if (url === 'https://api.resend.com/emails') return falskResend(o);
   if (/^https:\/\/(login\.microsoftonline|graph\.microsoft)\.com\//.test(url)) return falskPost(url, o);
   apiKall.push({ url, ...o });
   const svar = data => new Response(JSON.stringify(data), { status: apiStatus });
@@ -38,7 +40,8 @@ async function falskApi(url, o) {
   if (url.includes('/GetGooglePlaces/')) return svar(url.includes('Ukjent') ? [] : [{ Name: decodeURIComponent(url.split('/').at(-2)) + ', Norge', Id: 'x', Latitude: '58.8', Longitude: '5.7' }]);
   return svar({ Tur: rutesvar('286 km', '5 timer 43 min', 451.6, 'Ferje <b>A</b>'), Retur: JSON.parse(o.body).Retur === '1' ? rutesvar('286 km', '5 timer 44 min', 451.6, 'Bom B') : [] });
 }
-const options = () => ({ dbFile: path.join(dir, 'test.db'), programFile, adminEmail: ADMIN, startRates: { dogn: '1000', km: '10', farlig: '100', vmin: '900', vtimer: '3', vtime: '200', vkm: '5' }, routeKey: 'test-nokkel', fetchImpl: falskApi, now: () => clock });
+let resendKey = 're_test';
+const options = () => ({ dbFile: path.join(dir, 'test.db'), programFile, adminEmail: ADMIN, startRates: { dogn: '1000', km: '10', farlig: '100', vmin: '900', vtimer: '3', vtime: '200', vkm: '5' }, routeKey: 'test-nokkel', resend: { key: resendKey }, fetchImpl: falskApi, now: () => clock });
 const start = async () => { server = await createApp(options()); await new Promise(r => server.listen(0, '127.0.0.1', r)); port = server.address().port; };
 const stop = () => new Promise(r => { server.close(r); server.closeAllConnections(); });
 
@@ -826,6 +829,23 @@ test('avregning: en fil som tar for lang tid, stopper ikke portalen', async () =
 test('opplastingen forteller hvor filene havnet', () => {
   assert.deepEqual(oppsummer([{ navn: 'a', mappe: 'Ola', ny: true }, { navn: 'b', mappe: 'Ola', ny: true }, { navn: 'c', mappe: 'Ola', ny: false }, { navn: 'd', feil: 'Ødelagt.' }]),
     ['Ola: 2 filer lagt inn', 'Ola: 1 fil lå der fra før', 'd: Ødelagt.']);
+});
+
+test('prisskjemaet på nettsiden sendes til post-adressen, og bare dit', async () => {
+  const sendt = []; let status = 200;
+  falskResend = async o => { assert.equal(o.method, 'POST'); assert.equal(o.headers.Authorization, 'Bearer re_test'); sendt.push(JSON.parse(o.body)); if (!status) throw new Error('nede'); return new Response('{}', { status }); };
+  const felt = { type: 'Ekspress', fra: 'Ålgård', til: 'Bø & Omegn', gods: '4 paller\n1200 kg', navn: 'Kari', kontakt: 'kari@eksempel.no' };
+  const spor = (x = {}, headers = {}) => call('POST', '/foresporsel', { form: { ...felt, ...x }, headers: { origin: 'https://aktransport.no', 'sec-fetch-site': 'same-site', ...headers } });
+  const r = await spor(); assert.equal(r.status, 200); assert.equal(r.headers['access-control-allow-origin'], 'https://aktransport.no');
+  assert.equal(sendt[0].to, 'post@' + ADMIN.split('@')[1]); assert.equal(sendt[0].reply_to, felt.kontakt); assert.equal(sendt[0].subject, 'Prisforespørsel fra nettsiden: Ålgård – Bø & Omegn'); assert.equal(sendt[0].html, undefined); assert.match(sendt[0].from, /@resend\.dev>$/);
+  for (const x of ['Gjelder: Ekspress', 'Gods: 4 paller\n1200 kg', 'Navn: Kari']) assert.ok(sendt[0].text.includes(x));
+  assert.equal((await spor({ kontakt: '+47 900 00 000', fra: 'A\r\nBcc: ond@ond.no', to: 'ond@ond.no' }, { origin: 'http://www.aktransport.no' })).status, 200); assert.equal(sendt[1].reply_to, undefined); assert.ok(!/[\r\n]/.test(sendt[1].subject)); assert.equal(sendt[1].to, sendt[0].to);
+  for (const origin of [undefined, 'https://ond.no', 'https://aktransport.no.ond.no', 'https://xaktransport.no', 'null']) assert.equal((await spor({}, { origin })).status, 403);
+  for (const x of [{ fra: ' ' }, { gods: '' }, { navn: '' }, { kontakt: 'ring meg' }]) assert.equal((await spor(x)).status, 400);
+  assert.equal((await spor({ nettside: 'x' })).status, 200); assert.equal(sendt.length, 2, 'roboter får svar, men ingenting sendes'); assert.equal((await call('GET', '/foresporsel')).to, '/logg-inn');
+  for (status of [403, 500, 0]) { const f = await spor(); assert.equal(f.status, 503); assert.ok(!f.text.includes('re_test')); } status = 200;
+  for (let i = 0; i < 5; i++) assert.equal((await spor({}, { 'x-real-ip': 'samme' })).status, 200); assert.equal((await spor({}, { 'x-real-ip': 'samme' })).status, 429);
+  const n = sendt.length; resendKey = undefined; await stop(); await start(); assert.equal((await spor()).status, 503); assert.equal(sendt.length, n); resendKey = 're_test'; await stop(); await start();
 });
 
 test('skjemaer fra andre nettsteder avvises', async () => {

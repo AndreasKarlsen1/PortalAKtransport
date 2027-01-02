@@ -444,7 +444,7 @@ const setupPage = ({ error = '', name = '', email = '' } = {}) => html('Første 
 <label for="ny2">Gjenta passordet</label><input id="ny2" name="ny2" type="password" autocomplete="new-password" required maxlength="${MAX_PASSWORD}">
 <button class="go">Lagre og logg inn</button></form></main>`);
 
-async function createApp({ dbFile, programFile, adminEmail, startRates = {}, routeKey, fetchImpl, now = Date.now }) {
+async function createApp({ dbFile, programFile, adminEmail, startRates = {}, resend = {}, routeKey, fetchImpl, now = Date.now }) {
   const owner = normEmail(adminEmail);
   if (!validEmail(owner)) throw new Error('ADMIN_EPOST mangler eller er ugyldig.');
   const db = new DatabaseSync(dbFile);
@@ -664,6 +664,34 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     nyNokkel: (next, old) => run('UPDATE mailbox SET refresh = ? WHERE refresh = ?', next, old), // er det koblet fra imens, blir det slik
     sett: id => !!get('SELECT 1 AS x FROM mail_seen WHERE id = ?', id),
     husk: (id, error) => run('INSERT INTO mail_seen (id, seen, error) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING', id, now(), error) } });
+  // Prisskjemaet på nettsiden. Åpent for alle, men bare fra nettsiden, og meldingen går alltid til
+  // post-adressen på eierens domene, sendt med Resend. Ingenting lagres.
+  const askIp = limiter(5, now), askAll = limiter(40, now);
+  async function priceRequest(req, res) {
+    const origin = req.headers.origin || '';
+    if (!/^https?:\/\/(www\.)?aktransport\.no$/.test(origin)) return sendJson(res, 403, { feil: 'Skjemaet kan bare brukes på nettsiden.' });
+    res.setHeader('Access-Control-Allow-Origin', origin); res.setHeader('Vary', 'Origin');
+    const f = await readForm(req), ip = req.headers['x-real-ip'] || req.socket.remoteAddress;
+    const one = (key, max) => (f.get(key) || '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, max);
+    if (one('nettside', 10)) return sendJson(res, 200, { ok: true }); // feltet er skjult, så bare roboter fyller det ut
+    const from = one('fra', 100), to = one('til', 100), goods = (f.get('gods') || '').replace(/[^\P{Cc}\n]/gu, '').trim().slice(0, 800), name = one('navn', 100), contact = one('kontakt', 120);
+    const email = validEmail(contact) ? contact : '';
+    if (!from || !to || !goods || !name) return sendJson(res, 400, { feil: 'Fyll ut alle feltene som ikke er valgfrie.' });
+    if (!email && contact.replace(/\D/g, '').length < 8) return sendJson(res, 400, { feil: 'Skriv et telefonnummer eller en e-postadresse vi kan svare på.' });
+    if (askIp.blocked(ip) || askAll.blocked('alle')) return sendJson(res, 429, { feil: 'Det er sendt mange forespørsler nå.' });
+    askIp.hit(ip); askAll.hit('alle');
+    const lines = [['Gjelder', one('type', 40)], ['Hentes', from], ['Leveres', to], ['Når', one('naar', 60)], ['Gods', goods], ['Navn', name], ['Kontakt', contact]].filter(x => x[1]).map(x => x.join(': '));
+    try {
+      if (!resend.key) throw new Error('RESEND_NOKKEL mangler.');
+      const r = await fetchImpl('https://api.resend.com/emails', { method: 'POST', signal: AbortSignal.timeout(20_000), headers: { Authorization: 'Bearer ' + resend.key, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from: resend.from || 'AK Transport <onboarding@resend.dev>', to: 'post@' + owner.split('@')[1], subject: `Prisforespørsel fra nettsiden: ${from} – ${to}`, text: `Ny prisforespørsel fra nettsiden.\n\n${lines.join('\n')}\n`, ...(email && { reply_to: email }) }) });
+      if (!r.ok) throw new Error('Resend svarte ' + r.status);
+    } catch (e) {
+      console.error('Prisforespørsel ble ikke sendt:', e.message);
+      return sendJson(res, 503, { feil: 'Meldingen ble ikke sendt.' });
+    }
+    sendJson(res, 200, { ok: true });
+  }
   // Knappene for automatisk henting. Gir meldingen som vises på siden.
   async function mailAction(what, f, back) {
     const fetched = r => r.error ? { error: r.error } : { ok: r.nye ? `${r.nye} ${r.nye === 1 ? 'ny avregning' : 'nye avregninger'} er hentet og venter på godkjenning.` : 'Ingen nye avregninger i e-posten.' };
@@ -1093,6 +1121,7 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     if (url === '/helse') return send(res, 200, 'ok', 'text/plain');
     if (url === '/stil.css') return send(res, 200, css, 'text/css; charset=utf-8');
     if (req.headers.authorization && (post ? url === '/ddd/fil' : url === '/ddd/enhet')) return fromDevice(req, res, post);
+    if (post && url === '/foresporsel') return priceRequest(req, res);
     if (post && !sameSite(req)) return send(res, 403, 'Forespørselen kom ikke fra portalen.', 'text/plain; charset=utf-8');
 
     if (setupCode) {
@@ -1168,6 +1197,7 @@ if (require.main === module) {
     programFile: path.join(__dirname, 'program.html'),
     adminEmail: process.env.ADMIN_EPOST,
     routeKey: process.env.BOMPENGE_NOKKEL,
+    resend: { key: process.env.RESEND_NOKKEL, from: process.env.RESEND_FRA },
     startRates: { dogn: process.env.PRIS_DOGN, km: process.env.PRIS_KM, farlig: process.env.PRIS_FARLIG,
       vmin: process.env.VAREBIL_MIN, vtimer: process.env.VAREBIL_TIMER, vtime: process.env.VAREBIL_TIME, vkm: process.env.VAREBIL_KM }
   }).then(server => {
