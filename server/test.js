@@ -828,7 +828,7 @@ test('opplastingen forteller hvor filene havnet', () => {
     ['Ola: 2 filer lagt inn', 'Ola: 1 fil lå der fra før', 'd: Ødelagt.']);
 });
 
-test('prisskjemaet på nettsiden sendes til eieren, og bare dit', async () => {
+test('prisskjemaet på nettsiden sendes til post-adressen, og bare dit', async () => {
   const admin = (await login(ADMIN, PW)).cookie, base = '/regnskap/avregning', client = '11111111-2222-3333-4444-555555555555', tenant = '66666666-7777-8888-9999-000000000000';
   const ms = { scope: 'Mail.Read', sendt: [], status: 202 };
   falskPost = async (url, o = {}) => {
@@ -843,9 +843,9 @@ test('prisskjemaet på nettsiden sendes til eieren, og bare dit', async () => {
   const koble = async () => { const t = (await call('POST', `${base}/epost/koble`, { cookie: admin, form: { client, tenant } })).text, state = new URL(t.match(/href="(https:\/\/login\.microsoftonline\.com\/[^"]+)"/)[1].replaceAll('&amp;', '&')).searchParams.get('state'); assert.equal((await call('GET', `${base}/epost/svar?${new URLSearchParams({ code: 'k', state })}`, { cookie: admin })).status, 303); };
   // Uten tilgang til å sende får kunden vite at det ikke gikk, og hentingen er fortsatt koblet til.
   assert.equal((await spor()).status, 503); await koble(); assert.match(await side(), /Gi tilgang til å sende/); assert.equal((await spor()).status, 503); assert.equal(ms.sendt.length, 0); assert.match(await side(), /Koblet til\./);
-  ms.scope = 'Mail.Read Mail.Send'; await koble(); assert.match(await side(), /sendes til innboksen din/);
+  ms.scope = 'Mail.Read Mail.Send'; await koble(); assert.match(await side(), /sendes til post-adressen din/);
   let r = await spor(); assert.equal(r.status, 200); assert.equal(r.headers['access-control-allow-origin'], 'https://aktransport.no');
-  const { message: m } = ms.sendt[0]; assert.deepEqual(m.toRecipients, [{ emailAddress: { address: ADMIN } }]); assert.deepEqual(m.replyTo, [{ emailAddress: { address: felt.kontakt } }]); assert.equal(m.subject, 'Prisforespørsel: Ålgård – Bø & Omegn'); assert.equal(m.body.contentType, 'Text');
+  const { message: m } = ms.sendt[0]; assert.deepEqual(m.toRecipients, [{ emailAddress: { address: 'post@' + ADMIN.split('@')[1] } }]); assert.deepEqual(m.replyTo, [{ emailAddress: { address: felt.kontakt } }]); assert.equal(m.subject, 'Prisforespørsel fra nettsiden: Ålgård – Bø & Omegn'); assert.equal(m.body.contentType, 'Text');
   for (const x of ['Gjelder: Ekspress', 'Gods: 4 paller\n1200 kg', 'Navn: Kari']) assert.ok(m.body.content.includes(x));
   assert.equal((await spor({ kontakt: '+47 900 00 000', fra: 'A\r\nBcc: ond@ond.no' }, { origin: 'http://www.aktransport.no' })).status, 200); assert.equal(ms.sendt[1].message.replyTo, undefined); assert.ok(!/[\r\n]/.test(ms.sendt[1].message.subject));
   for (const origin of [undefined, 'https://ond.no', 'https://aktransport.no.ond.no', 'https://xaktransport.no', 'null']) assert.equal((await spor({}, { origin })).status, 403);

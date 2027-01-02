@@ -375,7 +375,7 @@ function mailBox({ box, login, failed }) {
   const when = n => new Intl.DateTimeFormat('nb-NO', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Oslo' }).format(n);
   const body = login ? `<ol><li>Logg inn hos Microsoft med adressen som mottar avregningene.</li><li>Kontroller at tilgangen gjelder å lese og sende e-post, og godta.</li></ol><p class="open"><a class="go" href="${esc(login)}">Logg inn hos Microsoft</a></p><div class="drop">${act('avbryt', 'Avbryt')}</div>`
 
-    : box?.refresh ? `<p class="muted">Koblet til. Portalen ser etter nye avregninger i mappen «Avregning» hvert kvarter. Du godkjenner beløpene som før.</p><p class="hint">Sist sjekket: ${box.checked ? esc(when(box.checked)) : 'ikke ennå'}</p>${box.send ? '<p class="hint">Prisforespørsler fra nettsiden sendes til innboksen din.</p>' : `<p class="hint"><strong>Prisskjemaet på nettsiden er ikke koblet til ennå.</strong> Logg inn hos Microsoft én gang til, og godta at portalen også får sende e-post.</p><form method="post" action="/regnskap/avregning/epost/koble"><input type="hidden" name="client" value="${esc(box.client)}"><input type="hidden" name="tenant" value="${esc(box.tenant)}"><button class="go">Gi tilgang til å sende</button></form>`}<div class="open">${act('hent', 'Hent nå')}${act('fra', 'Koble fra')}</div>`
+    : box?.refresh ? `<p class="muted">Koblet til. Portalen ser etter nye avregninger i mappen «Avregning» hvert kvarter. Du godkjenner beløpene som før.</p><p class="hint">Sist sjekket: ${box.checked ? esc(when(box.checked)) : 'ikke ennå'}</p>${box.send ? '<p class="hint">Prisforespørsler fra nettsiden sendes til post-adressen din.</p>' : `<p class="hint"><strong>Prisskjemaet på nettsiden er ikke koblet til ennå.</strong> Logg inn hos Microsoft én gang til, og godta at portalen også får sende e-post.</p><form method="post" action="/regnskap/avregning/epost/koble"><input type="hidden" name="client" value="${esc(box.client)}"><input type="hidden" name="tenant" value="${esc(box.tenant)}"><button class="go">Gi tilgang til å sende</button></form>`}<div class="open">${act('hent', 'Hent nå')}${act('fra', 'Koble fra')}</div>`
     : `<p class="muted">Portalen kan hente nye avregninger fra mappen «Avregning» i e-posten, og sende deg prisforespørsler fra nettsiden. Den kan ikke endre eller slette e-post, og du gir tilgangen selv hos Microsoft.</p><details${box?.client ? '' : ' open'}><summary>Program og katalog hos Microsoft</summary><form method="post" action="/regnskap/avregning/epost/koble" autocomplete="off" id="koble"><label for="client">Program-ID (klient)</label><input id="client" name="client" required maxlength="36" value="${esc(box?.client || '')}"><label for="tenant">Katalog-ID (leietaker)</label><input id="tenant" name="tenant" required maxlength="36" value="${esc(box?.tenant || '')}"></form></details><button class="go" form="koble">Koble til e-posten</button>`;
   return `<section class="card"><h2>Automatisk henting</h2>${note('err', box?.error)}${body}
 ${failed.length ? `<h2 class="drop">Kunne ikke leses</h2><ul>${failed.map(x => `<li>${esc(x.error)}</li>`).join('')}</ul><div class="drop">${act('skjul', 'Skjul listen')}</div>` : ''}</section>`;
@@ -665,7 +665,8 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     nyNokkel: (next, old) => run('UPDATE mailbox SET refresh = ? WHERE refresh = ?', next, old), // er det koblet fra imens, blir det slik
     sett: id => !!get('SELECT 1 AS x FROM mail_seen WHERE id = ?', id),
     husk: (id, error) => run('INSERT INTO mail_seen (id, seen, error) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING', id, now(), error) } });
-  // Prisskjemaet på nettsiden. Åpent for alle, men bare fra nettsiden, og meldingen går alltid til eieren. Ingenting lagres.
+  // Prisskjemaet på nettsiden. Åpent for alle, men bare fra nettsiden, og meldingen går alltid til
+  // post-adressen på eierens domene. Ingenting lagres.
   const askIp = limiter(5, now), askAll = limiter(40, now);
   async function priceRequest(req, res) {
     const origin = req.headers.origin || '';
@@ -681,7 +682,7 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, rou
     if (askIp.blocked(ip) || askAll.blocked('alle')) return sendJson(res, 429, { feil: 'Det er sendt mange forespørsler nå.' });
     askIp.hit(ip); askAll.hit('alle');
     const lines = [['Gjelder', one('type', 40)], ['Hentes', from], ['Leveres', to], ['Når', one('naar', 60)], ['Gods', goods], ['Navn', name], ['Kontakt', contact]].filter(x => x[1]).map(x => x.join(': '));
-    try { await mail.send({ til: owner, emne: `Prisforespørsel: ${from} – ${to}`, svarTil: email, tekst: `Ny prisforespørsel fra nettsiden.\n\n${lines.join('\n')}\n` }); } catch (e) {
+    try { await mail.send({ til: 'post@' + owner.split('@')[1], emne: `Prisforespørsel fra nettsiden: ${from} – ${to}`, svarTil: email, tekst: `Ny prisforespørsel fra nettsiden.\n\n${lines.join('\n')}\n` }); } catch (e) {
       console.error('Prisforespørsel ble ikke sendt:', e.message);
       return sendJson(res, 503, { feil: 'Meldingen ble ikke sendt.' });
     }
