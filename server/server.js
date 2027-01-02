@@ -683,7 +683,7 @@ async function createApp({ dbFile, programFile, adminEmail, startRates = {}, res
     const lines = [['Gjelder', one('type', 40)], ['Hentes', from], ['Leveres', to], ['Når', one('naar', 60)], ['Gods', goods], ['Navn', name], ['Kontakt', contact]].filter(x => x[1]).map(x => x.join(': '));
     try {
       if (!resend.key) throw new Error('RESEND_NOKKEL mangler.');
-      const r = await fetchImpl('https://api.resend.com/emails', { method: 'POST', signal: AbortSignal.timeout(20_000), headers: { Authorization: 'Bearer ' + resend.key, 'Content-Type': 'application/json' },
+      const r = await (fetchImpl || fetch)('https://api.resend.com/emails', { method: 'POST', signal: AbortSignal.timeout(20_000), headers: { Authorization: 'Bearer ' + resend.key, 'Content-Type': 'application/json' },
         body: JSON.stringify({ from: resend.from || 'AK Transport <onboarding@resend.dev>', to: 'post@' + owner.split('@')[1], subject: `Prisforespørsel fra nettsiden: ${from} – ${to}`, text: `Ny prisforespørsel fra nettsiden.\n\n${lines.join('\n')}\n`, ...(email && { reply_to: email }) }) });
       if (!r.ok) throw new Error('Resend svarte ' + r.status);
     } catch (e) {
